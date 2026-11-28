@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# okyouin-setup — re-run the appliance first-boot wizard on demand (port of taranac's wrapper).
+# Ships in the release bundle's lib/ beside firstboot.sh, so `okyouin update` refreshes both;
+# /usr/local/sbin/okyouin-setup is a link to this file (build-golden-image.sh), resolved here.
+exec sudo "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/firstboot.sh" "$@"

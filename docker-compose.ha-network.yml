@@ -1,0 +1,23 @@
+# =============================================================================
+# OkYouIn — the HA network plan alone, over docker-compose.yml (B-092, stage HA-06).
+#
+# Used only while a node is BEING converted (ha-convert.sh ran --prepare, Patroni does not
+# own the data yet: no OKYOUIN_HA=1 in .env). `ha-convert.sh --continue` moves the running
+# standalone stack onto this plan first, so its checks (etcd beside the standalone, the
+# probes from the Docker network, the stand-in listener on 8008) run from the addresses
+# the converted node will use: the host-firewall rule HA needs names .48/28. The
+# `okyouin` wrapper, install.sh, okyouin-update.sh and diagnose.sh merge this file in that
+# state (ha-compose.sh), so nothing moves the network back while the conversion is open.
+#
+# It is the SAME block as the `networks:` of docker-compose.ha.yml, on purpose and
+# test-enforced (tests/test_ha_overlay.sh): going from here to the overlay must not
+# change the network, or the final `up` would replace it again.
+# =============================================================================
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${EDGE_NET_PREFIX:-10.254.90}.32/27
+          ip_range: ${EDGE_NET_PREFIX:-10.254.90}.48/28
+          gateway: ${EDGE_NET_PREFIX:-10.254.90}.33

@@ -1,0 +1,349 @@
+# =============================================================================
+# OkYouIn — HA overlay of a DATABASE NODE (B-092). Port of taranac
+# deploy/dist/docker-compose.ha.yml (develop 522f14470).
+#
+# Applied ON TOP of the base compose, on every database node (each runs the full stack):
+#   docker compose --project-directory . --env-file .env -f docker-compose.yml -f docker-compose.ha.yml up -d
+# The `okyouin` wrapper adds it by itself once .env says OKYOUIN_HA=1 (ha-convert.sh /
+# ha-join.sh write that, stages HA-06 / HA-07). A single node never reads this file.
+# The WITNESS host runs only docker-compose.witness.yml (a 3rd etcd voting member in a
+# separate failure domain; mandatory for a 2-node cluster).
+#
+# What it changes on a node:
+#   · postgres -> the okyouin-postgres-ha image: Postgres 16 supervised by Patroni. Same
+#     service name and volume, so every `@postgres` DSN stays node-local. It ADOPTS an
+#     existing standalone data directory in place (no re-init), or clones the primary
+#     into an empty one.
+#   · etcd: this node's member of the DCS ring (the witness is the 3rd), and the
+#     etcd-agent that renews this member's etcd certificate and carries out the steps of
+#     `./okyouin cluster rotate-ca` (HA-18; the witness runs the same agent).
+#   · publishes 5432 + 8008 (Postgres, Patroni REST) and 2379 + 2380 (etcd client, peer)
+#     so the other node and the witness reach this one.
+#   · the api and stun get the routing variables (DB_HOSTS, OKYOUIN_HA, NODE_ADDRESS,
+#     DB_CONNECT_TIMEOUT) and the api the cluster's identity and secrets (join, status).
+#   · pins the stack's `default` network to ${EDGE_NET_PREFIX}.32/27 (containers get
+#     addresses from .48/28), so the host-firewall rule HA needs can name it (below).
+#
+# ⚠ SECURITY — the inter-node link (owner decision 2026-11-15, as taranac):
+#   · etcd (2379 client, 2380 peer) carries the cluster's control state: peer traffic is
+#     encrypted with etcd's auto-TLS, client traffic is one-way TLS against the cluster's
+#     own CA (ha-etcd-ca.sh). Both are ON by default here and in the tooling.
+#   · Postgres replication (5432) and the Patroni REST API (8008) are NOT encrypted: they
+#     need a TRUSTED LINK between the nodes (a private network or a VPN). Patroni's unsafe
+#     methods (/switchover, /failover, /restart, /reload) need PATRONI_REST_PASSWORD; pg_hba
+#     admits only PG_ALLOW_CIDR plus this node's own docker network.
+#   · Firewall 2379, 2380, 5432 and 8008 to the cluster's private interconnect: TLS is not
+#     a substitute for the firewall. A host firewall that drops traffic not from the LAN
+#     must also accept, on 2379/5432/8008, the stack's own containers (${EDGE_NET_PREFIX}.48/28,
+#     default 10.254.90.48/28): Patroni dials this node's own etcd at NODE_ADDRESS, and
+#     that hairpins through the host.
+#
+# The .env keys (written by ha-convert.sh / ha-join.sh; compose refuses without the
+# required ones and names the key). IDENTICAL on every node unless marked per node:
+#   OKYOUIN_HA=1                  converted marker (Patroni owns this node's data)
+#   OKYOUIN_NODE_NAME             per node: Patroni member name + cluster_nodes row; unique
+#   NODE_ADDRESS                  per node: this host's address on the interconnect (IPv4/name)
+#   OKYOUIN_CLUSTER_NAME          Patroni scope
+#   OKYOUIN_CLUSTER_ID            the ring's identity (etcd token): `openssl rand -hex 16`,
+#                                 drawn once per cluster by the convert, inherited by joins
+#   OKYOUIN_CLUSTER_FORMED_AT     when the ring was formed (served to joining nodes)
+#   DB_HOSTS                      every DB node's host:5432 (bootstrap list of the api routing)
+#   DB_CONNECT_TIMEOUT            seconds per member when dialling (default 3)
+#   PG_ALLOW_CIDR                 the DB nodes' addresses/CIDRs, comma-separated (no default)
+#   ETCD_NAME                     per node: this member's etcd name (= OKYOUIN_NODE_NAME)
+#   ETCD_INITIAL_CLUSTER          name=https://addr:2380 of EVERY member, the witness included
+#   ETCD_INITIAL_CLUSTER_STATE    new (forming members) | existing (a member added later)
+#   ETCD_HOSTS                    addr:2379 of every member, the witness included (Patroni)
+#   POSTGRES_PASSWORD, POSTGRES_REPLICATION_PASSWORD, PATRONI_REST_PASSWORD,
+#   SECRET_KEY, RADIUS_INTERNAL_TOKEN, secrets/master_key   the cluster secret set
+#   OKYOUIN_VERSION               the release (also the postgres-ha image's tag), as on a single node
+# Optional (defaults below): ETCD_PEER_SCHEME (https), ETCD_PEER_AUTO_TLS (true),
+#   ETCD_CLIENT_SCHEME (https), ETCD_SERVER_CERT_FILE / ETCD_SERVER_KEY_FILE /
+#   ETCD_CLIENT_CACERT (the files in config/etcd-tls), PATRONI_REST_USERNAME (patroni),
+#   OKYOUIN_ETCD_IMAGE, OKYOUIN_POSTGRES_HA_IMAGE (full references,
+#   e.g. a digest pin), OKYOUIN_HA_SEED (1 = an EMPTY data dir may start a brand-new
+#   cluster), OKYOUIN_HA_JOIN_WAIT_S (300), OKYOUIN_HA_SCHEMA_WAIT_S (300).
+# Database node tuning (stage J1, postgres-ha/entrypoint.sh checks each value):
+#   OKYOUIN_PG_WAL_SENDER_TIMEOUT (10s) — Postgres wal_sender_timeout: how long a demoting
+#     primary waits for an unreachable replica (60 s default = the 48 s dead local DB of D10)
+#   The role-change / rewind journal (okyouin-db-event; spool = the db_events volume, the
+#   api reads it at /mnt/db_events): OKYOUIN_DB_EVENTS_MAX_KB (1024, rotate past it),
+#   OKYOUIN_DB_EVENTS_KEEP (5 rotated files), OKYOUIN_DB_REWIND_SUMMARY_TIMEOUT_S (30),
+#   OKYOUIN_DB_DISCARDED_WAL_KEEP_MB (256, a copy of the WAL a rewind discards; 0 = off),
+#   OKYOUIN_DB_DISCARDED_WAL_KEEP_DAYS (14).
+# The api's journal queue on disk while no writable primary is reachable (the degraded_queue
+#   volume): OKYOUIN_DEGRADED_QUEUE_MAX_BYTES (1GiB; 512M, 2GiB… — past it the newest item is
+#   refused and counted, reported by the cluster:degraded alert).
+# Plaintext etcd (only with a deliberate opt-out of the tooling): ETCD_PEER_SCHEME=http,
+#   ETCD_PEER_AUTO_TLS=false, ETCD_CLIENT_SCHEME=http, ETCD_SERVER_CERT_FILE=,
+#   ETCD_SERVER_KEY_FILE=, ETCD_CLIENT_CACERT= and http:// URLs in ETCD_INITIAL_CLUSTER, on
+#   EVERY member: the whole ring uses one transport. Never flip it under a live cluster by
+#   editing .env and `up -d`; that splits the Raft ring.
+#
+# DEVIATION from taranac (secure by construction, there are no older OkYouIn clusters to
+# stay compatible with): the TLS fallbacks are https / auto-TLS / the mounted files, not
+# http; OKYOUIN_CLUSTER_ID has no fallback to the cluster name; PG_ALLOW_CIDR has no
+# 0.0.0.0/0 default; OKYOUIN_NODE_NAME has no default (two nodes on one default name would
+# be one Patroni member).
+# =============================================================================
+services:
+  # ── etcd — the DCS: one voting member per DB node, the witness adds the 3rd ──
+  etcd:
+    container_name: okyouin-etcd
+    # The image taranac lab-verified (quay.io/coreos/etcd:v3.5.17), under OkYouIn's own name
+    # (<prefix>-etcd:v3.5.17): the release archive carries it by that name only, so a load
+    # never moves a tag this host owns (N1). Pin the upstream by digest in .env if wanted:
+    #   OKYOUIN_ETCD_IMAGE=quay.io/coreos/etcd:v3.5.17@sha256:a055da833a7c013b836ed0822e8ec1f99b059658be255ad8d0fcd31b635ae3d6
+    image: ${OKYOUIN_ETCD_IMAGE:-${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-etcd:v3.5.17}
+    # etcd reads ETCD_* natively. ETCD_NAME is this node's; ETCD_INITIAL_CLUSTER is the
+    # same list on every member, and a 2-node cluster MUST list the witness.
+    environment:
+      ETCD_NAME: ${ETCD_NAME:?ETCD_NAME is not set in .env — this node's etcd member name (= OKYOUIN_NODE_NAME). The HA tooling writes it (ha-convert.sh / ha-join.sh)}
+      ETCD_DATA_DIR: /etcd-data
+      # Peer (Raft, 2380): auto-TLS = a self-signed certificate per member, encryption
+      # without a CA (not mutual authentication). The scheme must match the member URLs in
+      # ETCD_INITIAL_CLUSTER and be the same on the whole ring.
+      ETCD_LISTEN_PEER_URLS: ${ETCD_PEER_SCHEME:-https}://0.0.0.0:2380
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: ${ETCD_PEER_SCHEME:-https}://${NODE_ADDRESS:?NODE_ADDRESS is not set in .env — this host's address on the cluster interconnect (IPv4 or host name). The HA tooling writes it}:2380
+      ETCD_PEER_AUTO_TLS: "${ETCD_PEER_AUTO_TLS:-true}"
+      # Client (Patroni <-> etcd, 2379): one-way TLS. etcd presents its CA-signed leaf
+      # (SAN = NODE_ADDRESS, 127.0.0.1, localhost) from config/etcd-tls; clients verify it
+      # and present nothing (client-cert-auth off).
+      ETCD_LISTEN_CLIENT_URLS: ${ETCD_CLIENT_SCHEME:-https}://0.0.0.0:2379
+      ETCD_ADVERTISE_CLIENT_URLS: ${ETCD_CLIENT_SCHEME:-https}://${NODE_ADDRESS}:2379
+      ETCD_CERT_FILE: ${ETCD_SERVER_CERT_FILE-/etc/etcd/tls/etcd-server.crt}
+      ETCD_KEY_FILE: ${ETCD_SERVER_KEY_FILE-/etc/etcd/tls/etcd-server.key}
+      ETCD_CLIENT_CERT_AUTH: "${ETCD_CLIENT_CERT_AUTH:-false}"
+      ETCD_INITIAL_CLUSTER: ${ETCD_INITIAL_CLUSTER:?ETCD_INITIAL_CLUSTER is not set in .env — name=https://address:2380 of every etcd member, the witness included. The HA tooling writes it}
+      ETCD_INITIAL_CLUSTER_STATE: ${ETCD_INITIAL_CLUSTER_STATE:-new}
+      # The ring's IDENTITY, deliberately not its name. etcd derives its ClusterID from this
+      # token plus the initial member set; with the name as token, a cluster torn down and
+      # rebuilt under the same name with the same first members got a byte-identical
+      # ClusterID, and a machine left over from the old one (or from a join that never
+      # finished) reattached without a word (taranac field case). Drawn once per cluster.
+      ETCD_INITIAL_CLUSTER_TOKEN: ${OKYOUIN_CLUSTER_ID:?OKYOUIN_CLUSTER_ID is not set in .env — the cluster's identity (etcd token), drawn once by ha-convert.sh (openssl rand -hex 16) and copied to every joining node and the witness}
+      # Compaction. Without it etcd keeps every revision forever: Patroni rewrites its
+      # leader key every ~10 s, the store grows ~13 MB/day, and once fsync slows the leader
+      # starts demoting itself ("DCS is not accessible") — measured by taranac at a
+      # customer: 127 MB, raft term 6641, Postgres timeline 218. `revision` because a
+      # Patroni DCS writes at a constant rate (~25 revisions/minute): 1000 ≈ half an hour.
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      # The healthcheck's etcdctl is a client too: under client TLS it needs the https
+      # endpoint and the CA, or the probe fails and postgres (service_healthy) never starts.
+      ETCDCTL_ENDPOINTS: ${ETCD_CLIENT_SCHEME:-https}://127.0.0.1:2379
+      ETCDCTL_CACERT: ${ETCD_CLIENT_CACERT-/etc/etcd/tls/ca.crt}
+    ports:
+      - "2379:2379"
+      - "2380:2380"
+    volumes:
+      - etcd_data:/etcd-data
+      # ca.crt + this node's etcd-server.crt/.key, laid down by the convert / join tooling
+      # (ha-etcd-ca.sh). Created by the tooling BEFORE the first `up`: a directory Docker
+      # creates for a missing mount source is root-owned and empty.
+      - ./config/etcd-tls:/etc/etcd/tls:ro
+    restart: unless-stopped
+    # Healthy = this member answers a quorum read: a member without quorum is unhealthy.
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "${OKYOUIN_LOG_MAX_SIZE:-100m}"
+        max-file: "${OKYOUIN_LOG_MAX_FILE:-10}"
+
+  # ── etcd-agent — keeps THIS member's etcd client-TLS leaf from expiring (HA-18) ──
+  # Port of taranac's service (develop 522f14470). Renews config/etcd-tls/etcd-server.crt
+  # 45 days before its end with the cluster CA key on this node's disk (same key, same
+  # SANs, one atomic rename — etcd reloads it on the next handshake, nothing restarts),
+  # answers `./okyouin cluster renew-cert --all`, hands the CA key — encrypted to the
+  # member's own leaf — to a member that has none, and carries out the steps of
+  # `./okyouin cluster rotate-ca`. The same container runs on the witness
+  # (docker-compose.witness.yml).
+  #
+  # What it is NOT given, on purpose: the Docker socket (it has nothing to restart, and
+  # without the socket "it restarted Postgres" is impossible, not just unintended) and
+  # the host .env (secrets/master_key, SECRET_KEY, the database passwords) — only the
+  # four values below. It runs as root solely so a replaced file keeps its owner, group
+  # and mode (config/etcd-ca and config/etcd-tls stay the operator's); every other
+  # capability is dropped and the root filesystem is read-only.
+  # network_mode host: it talks to this node's etcd on 127.0.0.1:2379 (a SAN of every
+  # leaf) and reads the leaf other members serve at their own addresses.
+  etcd-agent:
+    container_name: okyouin-etcd-agent
+    image: ${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-etcd-agent:${OKYOUIN_VERSION:?OKYOUIN_VERSION is not set in .env}
+    network_mode: host
+    environment:
+      ETCD_NAME: ${ETCD_NAME}
+      ETCD_CLIENT_SCHEME: ${ETCD_CLIENT_SCHEME:-https}
+      OKYOUIN_VERSION: ${OKYOUIN_VERSION}
+      ETCD_AGENT_KIND: db
+    volumes:
+      - ./config/etcd-ca:/cfg/etcd-ca
+      - ./config/etcd-tls:/cfg/etcd-tls
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      etcd:
+        condition: service_started
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+
+  # ── postgres -> Patroni-supervised Postgres 16 (same service, same volume) ──
+  postgres:
+    image: ${OKYOUIN_POSTGRES_HA_IMAGE:-${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-postgres-ha:${OKYOUIN_VERSION:?OKYOUIN_VERSION is not set in .env}}
+    # Drops the base file's guarded `sh -c … postgres` command (it refuses an HA node, by
+    # design): the image's own entrypoint (ha-entrypoint.sh) takes no argument and runs
+    # Patroni, which owns the Postgres configuration (taranac: the same `command: []`).
+    command: []
+    # The entrypoint (postgres-ha/entrypoint.sh) checks these, renders the Patroni config
+    # and execs Patroni; every missing or malformed value stops it with what/why/Fix.
+    environment:
+      PATRONI_NAME: ${OKYOUIN_NODE_NAME:?OKYOUIN_NODE_NAME is not set in .env — this node's member name, unique in the cluster (okyouin-node-1 on the first node). The HA tooling writes it}
+      PATRONI_SCOPE: ${OKYOUIN_CLUSTER_NAME:?OKYOUIN_CLUSTER_NAME is not set in .env — the cluster name, identical on every node and the witness. The HA tooling writes it}
+      NODE_ADDRESS: ${NODE_ADDRESS}
+      ETCD_HOSTS: ${ETCD_HOSTS:?ETCD_HOSTS is not set in .env — address:2379 of every etcd member, the witness included. The HA tooling writes it}
+      ETCD_CLIENT_SCHEME: ${ETCD_CLIENT_SCHEME:-https}
+      ETCD_CLIENT_CACERT: ${ETCD_CLIENT_CACERT-/etc/etcd/tls/ca.crt}
+      # The app role IS the Postgres superuser (as on the standalone image): what lets
+      # Patroni adopt the standalone data directory in place (its only superuser).
+      PGPW: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in .env (run ./install.sh)}
+      REPLPW: ${POSTGRES_REPLICATION_PASSWORD:?POSTGRES_REPLICATION_PASSWORD is not set in .env — run ./install.sh again on this node (it adds the missing secret); on a joining node the join copies the cluster's value}
+      # pg_hba TCP scope: the DB nodes' addresses. No default (taranac: 0.0.0.0/0).
+      PG_ALLOW_CIDR: ${PG_ALLOW_CIDR:?PG_ALLOW_CIDR is not set in .env — the DB nodes' addresses allowed to reach PostgreSQL, e.g. 192.0.2.40/32,192.0.2.42/32 (an open 0.0.0.0/0 must be written explicitly). The HA tooling writes it}
+      # Patroni REST auth: cluster-wide and mandatory. 8008 is published and serves
+      # /switchover, /failover, /restart, /reload: an unset password stops here, never an
+      # open control plane. install.sh generates it; a join adopts the cluster's.
+      PATRONI_REST_USERNAME: ${PATRONI_REST_USERNAME:-patroni}
+      PATRONI_REST_PASSWORD: ${PATRONI_REST_PASSWORD:?PATRONI_REST_PASSWORD is not set in .env — run ./install.sh again on the first node (it adds the missing secret); every other node needs the SAME value (the join copies it)}
+      OKYOUIN_HA_SEED: ${OKYOUIN_HA_SEED:-0}
+      OKYOUIN_HA_JOIN_WAIT_S: ${OKYOUIN_HA_JOIN_WAIT_S:-300}
+      # D10: bounds the stop of a demoting primary whose replica is unreachable.
+      OKYOUIN_PG_WAL_SENDER_TIMEOUT: ${OKYOUIN_PG_WAL_SENDER_TIMEOUT:-10s}
+      # The node's journal of role changes and rewinds (okyouin-db-event, stage J1).
+      OKYOUIN_DB_EVENTS_MAX_KB: ${OKYOUIN_DB_EVENTS_MAX_KB:-1024}
+      OKYOUIN_DB_EVENTS_KEEP: ${OKYOUIN_DB_EVENTS_KEEP:-5}
+      OKYOUIN_DB_REWIND_SUMMARY_TIMEOUT_S: ${OKYOUIN_DB_REWIND_SUMMARY_TIMEOUT_S:-30}
+      OKYOUIN_DB_DISCARDED_WAL_KEEP_MB: ${OKYOUIN_DB_DISCARDED_WAL_KEEP_MB:-256}
+      OKYOUIN_DB_DISCARDED_WAL_KEEP_DAYS: ${OKYOUIN_DB_DISCARDED_WAL_KEEP_DAYS:-14}
+    ports:
+      # Fixed: Patroni advertises NODE_ADDRESS:5432 to its peers (patroni.yml.tmpl connect_address),
+      # so a node published elsewhere could not be cloned from (HA-06 finding). Not configurable.
+      - "5432:5432"                      # the other node's replica and api writes reach this DB
+      - "8008:8008"                      # Patroni REST: GET open, unsafe methods authenticated
+    volumes:
+      # The etcd CA (Patroni and the entrypoint's DCS probe verify etcd with it).
+      - ./config/etcd-tls:/etc/etcd/tls:ro
+      # PG_ALLOW_CIDR as .env holds it NOW (ha-compose.sh ha_pg_allow_file, written from .env by
+      # the tooling): the entrypoint prefers it to the environment above, so a value the wizard
+      # widened live survives a restart or a reboot of this container (HA-16). A directory: the
+      # file is replaced by rename.
+      - ./config/pg-allow-cidr:/etc/okyouin/pg-allow-cidr:ro
+      # The journal of role changes and rewinds: written here by Patroni's hooks (owner
+      # postgres, group = the api's gid 999, files 0640), read by this node's api.
+      - db_events:/var/lib/okyouin-db-events
+    depends_on:
+      etcd:
+        condition: service_healthy
+    # pg_isready answers on a primary and on a streaming replica alike. A long start_period
+    # covers adoption, a clone and a first bootstrap.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U okyouin -d okyouin"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+
+  # ── api — writes routed to the current primary, reads on the node-local member ──
+  # DATABASE_URL stays `@postgres` (this node). The base file has no env_file, so every
+  # variable the api reads under HA is listed (app/config.py, modules/cluster).
+  api:
+    environment:
+      DB_HOSTS: ${DB_HOSTS:?DB_HOSTS is not set in .env — host:5432 of every DB node (the api routes its writes to the primary among them). The HA tooling writes it}
+      OKYOUIN_HA: ${OKYOUIN_HA:-}
+      NODE_ADDRESS: ${NODE_ADDRESS}
+      DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-3}
+      # Replaces the base's default: under HA each node has its own, never a shared default.
+      OKYOUIN_NODE_NAME: ${OKYOUIN_NODE_NAME}
+      OKYOUIN_HA_SCHEMA_WAIT_S: ${OKYOUIN_HA_SCHEMA_WAIT_S:-300}
+      # The cluster status reads this node's Patroni REST API (http://postgres:8008).
+      PATRONI_REST_USERNAME: ${PATRONI_REST_USERNAME:-patroni}
+      PATRONI_REST_PASSWORD: ${PATRONI_REST_PASSWORD}
+      # What join-config hands a joining node (modules/cluster/membership.py).
+      POSTGRES_REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD}
+      OKYOUIN_CLUSTER_NAME: ${OKYOUIN_CLUSTER_NAME}
+      OKYOUIN_CLUSTER_ID: ${OKYOUIN_CLUSTER_ID}
+      OKYOUIN_CLUSTER_FORMED_AT: ${OKYOUIN_CLUSTER_FORMED_AT:-}
+      ETCD_HOSTS: ${ETCD_HOSTS}
+      ETCD_INITIAL_CLUSTER: ${ETCD_INITIAL_CLUSTER}
+      ETCD_CLIENT_SCHEME: ${ETCD_CLIENT_SCHEME:-https}
+      PG_ALLOW_CIDR: ${PG_ALLOW_CIDR}
+      OKYOUIN_VERSION: ${OKYOUIN_VERSION}
+      # The etcd ring's client TLS is verified with the cluster's PUBLIC CA certificate (HA-12b,
+      # app.modules.cluster.etcd, config.etcd_api_cacert; re-read on every ring check). The
+      # DIRECTORY is mounted, as taranac mounts its config/ (lab M2-11): `cluster rotate-ca` and
+      # the etcd agent replace ca.crt by a rename, which a single-file bind mount never shows —
+      # the api kept the old CA until it was recreated. ca.crt is 0644; etcd-server.key in the
+      # same directory stays 0600, owned by the operator, unreadable to the api's uid 999.
+      # Never config/etcd-ca (it holds ca.key).
+      ETCD_API_CACERT: /app/host/config/etcd-tls/ca.crt
+      # This node's database journal of role changes and rewinds (stage J1; the reader is
+      # the backend consumer): one JSON object per line, events.jsonl + rotated .1 … .N.
+      OKYOUIN_DB_EVENTS_DIR: /mnt/db_events
+      # What this node owes the primary while it cannot reach one (RADIUS log, accounting, TOTP
+      # claims, alerts…) waits here on disk, kept across an api restart (HA-27, HA.md).
+      OKYOUIN_DEGRADED_QUEUE_DIR: /var/lib/okyouin/degraded-queue
+      OKYOUIN_DEGRADED_QUEUE_MAX_BYTES: ${OKYOUIN_DEGRADED_QUEUE_MAX_BYTES:-1GiB}
+    volumes:
+      - ./config/etcd-tls:/app/host/config/etcd-tls:ro
+      - db_events:/mnt/db_events:ro
+      - degraded_queue:/var/lib/okyouin/degraded-queue
+      # The etcd CA SEALED under the master key (HA-14; the api's ETCD_CA_SEALED_PATH default):
+      # every configuration backup of this node carries it, and without it each archive raises
+      # `backup:incomplete`. A directory, not the file: the seal replaces the file by a rename,
+      # which a file bind mount would not show. The tooling writes it (ha-compose.sh
+      # ha_seal_etcd_ca; `./okyouin seal-etcd-ca`); the plain CA (config/etcd-ca) is never mounted.
+      - ./config/etcd-ca-sealed:/app/host/config/etcd-ca-sealed:ro
+
+  # ── stun — the same routing as the api (it writes webpush_stun_checks) ──
+  stun:
+    environment:
+      # Its heartbeat row is stun@<this node> (HA-12a); without it every node wrote stun@okyouin.
+      OKYOUIN_NODE_NAME: ${OKYOUIN_NODE_NAME}
+      DB_HOSTS: ${DB_HOSTS}
+      OKYOUIN_HA: ${OKYOUIN_HA:-}
+      NODE_ADDRESS: ${NODE_ADDRESS}
+      DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-3}
+
+volumes:
+  etcd_data: {}
+  # Node-local, never replicated: what THIS database node saw (role changes, rewinds).
+  db_events: {}
+  # Node-local, never replicated: the api's journal queue while no writable primary is reachable.
+  degraded_queue: {}
+
+networks:
+  # The stack's own network, pinned on an HA node only: the host-firewall rule above names
+  # its address range, and Docker would otherwise pick a range from its 172.x pool (a whole
+  # /16 that at a site routing that range swallows real traffic). Containers take addresses
+  # from ip_range (.48/28); EDGE_NET_PREFIX moves it together with `edge` (.0/28).
+  # Converting an existing install changes this network's plan: the convert replaces it
+  # with stack-network.sh (stack_network_reconcile, a `down` before the `up`), once. A
+  # single node keeps Docker's choice (deviation from taranac, which pins it everywhere).
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${EDGE_NET_PREFIX:-10.254.90}.32/27
+          ip_range: ${EDGE_NET_PREFIX:-10.254.90}.48/28
+          gateway: ${EDGE_NET_PREFIX:-10.254.90}.33

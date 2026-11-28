@@ -1,0 +1,68 @@
+# =============================================================================
+# OkYouIn — Oky-Gate (the DMZ MFA portal). Run on the GATE host only, by oky-gate-install.sh,
+# which writes .env, join/join.token, tls/ and trust/ beside this file and starts it:
+#   docker compose -p okyouin-gate --project-directory . --env-file .env -f docker-compose.gate.yml up -d
+#
+# Two containers, no database, no product keys:
+#   gate-agent  the signing forwarder (okyouin-gate image): enrolls with a one-time join token, pins the
+#               core's certificate, heartbeats every 30 s and forwards the allow-listed API calls, signed
+#               as this gate. Its identity (Ed25519 key) and the pin live in the named volume `state`.
+#   gate-web    the okyouin-web image in gate mode (OKY_GATE=1): browser TLS on 8443, the MFA portal's
+#               static pages, the API allowlist in nginx, everything else 404. The ONLY published port.
+# The agent's 8080 is reachable on this project's network only (gate-web reaches it as gate-agent:8080).
+#
+# Files beside this one (bind mounts, written by the installer; group OKY_GATE_FILES_GID, which both
+# containers get as a supplementary group so the unprivileged nginx (101) and agent (999) can read them):
+#   tls/cert.pem, tls/key.pem  the browser certificate (+ chain) and its key — `oky-gate-install.sh tls`
+#   join/join.token            the one-time join token; the agent blanks it once redeemed
+#   trust/ca.pem               only with --core-trust ca: the CA bundle the core's certificate is checked against
+# =============================================================================
+name: okyouin-gate
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${OKYOUIN_LOG_MAX_SIZE:-50m}"
+    max-file: "${OKYOUIN_LOG_MAX_FILE:-5}"
+
+services:
+  gate-agent:
+    image: ${OKYOUIN_GATE_IMAGE:-${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-gate:${OKYOUIN_VERSION:?OKYOUIN_VERSION is not set in .env — oky-gate-install.sh writes it from the bundle's VERSION}}
+    environment:
+      OKY_GATE_CORE_URL: ${OKY_GATE_CORE_URL:?OKY_GATE_CORE_URL is not set in .env — run oky-gate-install.sh --core <url>}
+      OKY_GATE_CORE_TRUST: ${OKY_GATE_CORE_TRUST:-pin}
+      OKY_GATE_CORE_CA: ${OKY_GATE_CORE_CA:-}
+      OKY_GATE_JOIN_TOKEN_FILE: /etc/oky-gate/join/join.token
+      OKY_GATE_TLS_CERT: /etc/oky-gate/tls/cert.pem
+    group_add:
+      - "${OKY_GATE_FILES_GID:-999}"
+    volumes:
+      - state:/var/lib/oky-gate
+      - ./join:/etc/oky-gate/join
+      - ./tls:/etc/oky-gate/tls:ro
+      - ./trust:/etc/oky-gate/trust:ro
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+    logging: *logging
+
+  gate-web:
+    image: ${OKYOUIN_WEB_IMAGE:-${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-web:${OKYOUIN_VERSION:?OKYOUIN_VERSION is not set in .env — oky-gate-install.sh writes it from the bundle's VERSION}}
+    depends_on:
+      - gate-agent
+    environment:
+      OKY_GATE: "1"
+      OKY_GATE_AGENT: gate-agent:8080
+      OKY_GATE_TLS_CERT: /etc/oky-gate/tls/cert.pem
+      OKY_GATE_TLS_KEY: /etc/oky-gate/tls/key.pem
+    group_add:
+      - "${OKY_GATE_FILES_GID:-999}"
+    ports:
+      - "${OKY_GATE_HTTPS_BIND:-0.0.0.0}:${OKY_GATE_HTTPS_PORT:-443}:8443"
+    volumes:
+      - ./tls:/etc/oky-gate/tls:ro
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  state:

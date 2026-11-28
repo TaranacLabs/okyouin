@@ -1,0 +1,1406 @@
+#!/usr/bin/env bash
+# =============================================================================
+# okyouin — day-to-day operations of a single-node OkYouIn, from the bundle directory.
+#
+# Install (from this bundle; runs ./install.sh with your arguments; no .env needed):
+#   ./okyouin install                  check the host, generate every secret, write .env and
+#                                      secrets/, start the stack. Images: --images, else those
+#                                      already on this host, else okyouin-images-<ver>.tar.zst
+#                                      beside this directory, else pulled. A second run changes
+#                                      no secret and says what it did ("nothing changed").
+#   ./okyouin install --images <okyouin-images-X.tar.zst>    offline, from the release archive
+#   ./okyouin install --dry-run        every check, nothing changed outside ./dry-run/
+#   ./okyouin install --help           every option (--no-start, the pre-seeding variables)
+#   Not on an HA cluster member or a witness (refused: use the cluster and update commands).
+#
+# Oky-Gate — on the GATE host, in the bundle root (appliance: /opt/okyouin; no core install, no .env):
+#   ./okyouin gate install <join code> the command the core shows (Settings -> Oky-Gate -> Add, or a
+#                                      gate -> Connect -> Issue new token): the code carries the core's
+#                                      address, the gate's public name and the one-time token
+#                                      (single-use, 60 minutes). Without the code it asks for it
+#                                      (input hidden). Takes gate/oky-gate-install.sh's options
+#                                      (--tls-cert/--tls-key/--tls-chain, --https-port, --core-trust,
+#                                      --core-ca, --images, --dry-run, --no-start, --accept-unsynced-clock)
+#   ./okyouin gate status | tls … | diagnose … | --reset-trust
+#                                      the installer's own commands (gate/oky-gate-install.sh --help)
+#   Runs itself under sudo when not root.
+#
+# Stack (docker compose's own commands — up, ps, logs, exec, … — are handed to it as they are;
+# any other unknown command is refused):
+#   ./okyouin status                   status and health of every service; on a cluster node
+#                                      also the cluster's verdict (cluster status)
+#   ./okyouin ps                       the same, compose's own view (takes compose's options)
+#   ./okyouin logs -f api              follow one service's log (--tail 100, --since 1h, ...)
+#   ./okyouin restart radius           restart one service (or all: ./okyouin restart)
+#   ./okyouin stop | start             stop / start the containers (data stays in the volumes)
+#   ./okyouin down                     remove the containers (data stays in the volumes)
+#   ./okyouin up -d                    create and start everything again
+#   ./okyouin down -v --confirm=DELETE-ALL-DATA
+#                                      remove the containers AND every volume: the database,
+#                                      the backups, the TLS certificate. Refused without the word.
+#
+# Removing OkYouIn from this host (also a first install that did not finish; no .env needed):
+#   ./okyouin uninstall                everything the installer made: containers, networks,
+#        [--confirm=DELETE-ALL-DATA]   volumes (database, backups), OkYouIn's images, .env,
+#                                      secrets/ (the master key!), update directories. Shows the
+#                                      list and asks you to type DELETE-ALL-DATA.
+#   ./okyouin uninstall --keep-data [--yes]
+#                                      containers, networks and images only; the volumes, .env and
+#                                      secrets/ stay, so  ./install.sh [--images <archive>]  brings
+#                                      it back as it was
+#
+# Access recovery (the api must be running):
+#   ./okyouin unlock                   list locked console accounts
+#   ./okyouin unlock alice             unlock one account (--all: every locked account)
+#   ./okyouin reset-password alice     new generated password, printed once; changed at next login
+#        [--no-force-change] [--ask-password | --password-stdin]
+#   ./okyouin create-admin [name]      create or repair an administrator login (default name:
+#        [--email E] [--ask-password | --password-stdin]    INITIAL_ADMIN_USERNAME or admin)
+#   ./okyouin reset-mfa alice          remove the account's MFA enrolments
+#        [--send-setup-link]           and e-mail it a new setup link
+#   A password you choose is typed at a prompt (--ask-password) or read from one line of
+#   stdin (--password-stdin); it reaches the api on stdin, never on a command line.
+#
+# Licensing (the api must be running):
+#   ./okyouin installation-id          print this installation's id (send it to obtain a license)
+#   ./okyouin license-clock-reset      set the license clock back to the system time (after a clock
+#                                      once set far ahead; check `date -u` first)
+#
+# Backups (archives are encrypted with secrets/master_key and live in the backups volume):
+#   ./okyouin backup                   create one archive now (same as: backup create)
+#   ./okyouin backup list              the archives, newest first, and which key opens them
+#   ./okyouin backup export <name> [<dir>]
+#                                      copy one archive out of the volume (default: here)
+#   ./okyouin restore <archive> [--yes] [--force] [--no-backup] [--allow-degraded]
+#                                      DESTRUCTIVE: replace the configuration with the
+#                                      archive's. <archive> is a file on this host or the name
+#                                      of one in the backups volume. Checks the key and the
+#                                      version while the api runs, then asks you to type 'yes'
+#                                      unless --yes; only then stops the api. Takes a safety
+#                                      backup first unless --no-backup. An older release's
+#                                      archive is migrated forward; a newer one is refused
+#                                      (exit 3) unless --force (dangerous). Exit 2: another key.
+#                                      On a cluster node: only on the leader, checked before
+#                                      anything stops; --allow-degraded goes on although a
+#                                      database node does not stream from it now. Exit 5/6/7:
+#                                      refused by the cluster (no primary / not the leader /
+#                                      a node not streaming), nothing changed.
+#   ./okyouin seal-etcd-ca             cluster node: seal the etcd CA for this node's backups
+#                                      (up/start/restart do it by themselves when it is due)
+#
+# Support (diagnose.sh; reads only, changes nothing):
+#   ./okyouin diagnose                 one archive for support: host, containers, configuration
+#        [--since 24h] [--only a,b | --skip a,b] [--out DIR]     and logs, secrets masked
+#   ./okyouin diagnose --user NAME [--app NAME|ID] [--device IP]
+#                                      the same, the database facts narrowed to that account,
+#                                      application, device (+ the account's sign-in timeline)
+#   ./okyouin diagnose --protocol P --device IP [--duration SEC]
+#                                      capture while you reproduce (radius ldap kerberos oidc saml
+#                                      push agent; tcpdump, root/sudo) + logs and facts of the window
+#   ./okyouin diagnose … --host-filter-logs
+#                                      the api is down / its filter fails: ship the logs through
+#                                      this host's filter alone (said in the summary; DB-only
+#                                      secrets such as LDAP bind passwords may remain)
+#   ./okyouin diagnose --list          the sections it collects
+#   ./okyouin diagnose --ha            HA: this node's view of the cluster (diagnose-ha.sh) — run it
+#                                      on every database node and the witness, send all archives
+#
+# HA cluster (B-092; the database node's scripts sit beside this wrapper):
+#   ./okyouin cluster init --cluster NAME --address A --witness W --node N
+#   ./okyouin cluster add-witness --address W  ·  ./okyouin cluster add-node --address N
+#   ./okyouin cluster sync                the wizard: one command per step (./okyouin cluster --help);
+#                                      the low-level tools below stay the fallback
+#   ./lib/ha-convert.sh --prepare …  ·  ./lib/ha-convert.sh --continue
+#                                      turn this standalone server into a cluster's first node
+#   ./ha-deconvert.sh [--abandon]      the way back (./lib/ha-convert.sh --help says when which)
+#   ./lib/cluster-broker.py --node-name N --node-address A [--role witness]
+#                                      on a node holding the etcd CA: admit ONE machine (prints its command)
+#   ./ha-join.sh --broker … --token … --pin …
+#                                      on an installed standalone server: join the cluster as a database node
+#   ./witness-join.sh --broker … --token … --pin …   on a third host: become the cluster's witness
+#   ./okyouin cluster status           the cluster's nodes, roles, lag and public URLs (api running)
+#   ./okyouin cluster queue            what this node buffered for the primary while it had none
+#   ./okyouin cluster <command> …      every other cluster command is the api's (./okyouin cluster --help),
+#                                      e.g.  cluster public-url --node okyouin-node-1 --url https://…
+#   ./okyouin cluster switchover --to <node>
+#                                      planned handover of the primary to <node> (no data loss)
+#   ./okyouin cluster remove-node --node <name|address>   on a database node that stays: take a node out
+#   ./okyouin cluster detach                              on the removed node: keep it as its own server
+#   ./okyouin cluster remove-witness   ·   ./witness-join.sh --leave   (on the witness host, afterwards)
+#   ./okyouin cluster reinit <member> --confirm WIPE-REPLICA   rebuild one member's database copy from the leader
+#   ./okyouin cluster renew-cert [--all]   on any member, the witness too: renew the etcd certificate now
+#   ./okyouin cluster rotate-ca [--yes]    on any member: replace the cluster's etcd CA (HA-18)
+#   ./okyouin uninstall                on a cluster host: once the cluster no longer lists it (HA-16)
+#   On the witness host:  ./okyouin stop  ·  ./okyouin start  ·  ./okyouin ps   (its etcd only)
+#   Once converted (OKYOUIN_HA=1 in .env) every command here merges docker-compose.ha.yml by
+#   itself. On a witness host (OKYOUIN_ROLE=witness) it drives docker-compose.witness.yml.
+#
+# Version and update (okyouin-update.sh):
+#   ./okyouin version                  bundle version, image tag in .env, what the containers
+#                                      run, the latest release on GitHub (same: update --check)
+#   ./okyouin update [--yes]           online: to the latest stable release on GitHub (bundle +
+#                                      SHA256SUMS downloaded and verified, images pulled)
+#   ./okyouin update --version X [--yes]
+#                                      release X (pre-releases too); the bundle here being X
+#                                      already: no download (finishes an interrupted update)
+#   ./okyouin update --from <bundle.tar.gz | dir> [--yes] [--no-backup]
+#                                      offline: update to that release: safety backup, pull, migrate,
+#                                      restart; prints the rollback. Refuses a downgrade.
+#   ./okyouin update --from <bundle> --images <okyouin-images-X.tar.zst>
+#                                      offline: load the release's image archive, pull nothing
+#
+# Equivalent of the passthrough (a single node; under HA add -f docker-compose.ha.yml):
+#   docker compose --project-directory . --env-file .env -f docker-compose.yml <args>
+# Full guide: INSTALL.md — install, ports, backup, update.
+# =============================================================================
+# The `sh -c '… "$1"' sh <path>` calls into a container quote on purpose: the path is expanded
+# by the container's shell from its argument, never spliced into the script text.
+# shellcheck disable=SC2016
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+# Where the operator stood: a relative archive path (restore, backup export) means relative
+# to it, not to the bundle we cd into (taranac: TARANAC_CALLER_PWD).
+export OKYOUIN_CALLER_PWD="${OKYOUIN_CALLER_PWD:-${PWD}}"
+cd "${HERE}"
+
+ENV_FILE="${HERE}/.env"
+# The same invocation install.sh uses: an absolute project directory, so the compose project
+# (name: okyouin) and every relative path in the compose file resolve the same from anywhere.
+# The files are this host's (ha-compose.sh): docker-compose.yml on a single node, + the HA
+# overlay once converted, the witness's file on a witness. Set by set_compose below.
+COMPOSE=(docker compose --project-directory "${HERE}" --env-file "${ENV_FILE}" -f "${HERE}/docker-compose.yml")
+HOST_STATE=standalone
+# The backups volume, as the api (and every one-off api container) mounts it.
+BACKUP_DIR_IN_CONTAINER=/app/backups
+
+c_bold=$'\033[1m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'; c_red=$'\033[31m'; c_reset=$'\033[0m'
+if [ ! -t 2 ]; then c_bold=""; c_green=""; c_yellow=""; c_red=""; c_reset=""; fi
+info() { printf '%s\n' "${c_bold}==>${c_reset} $*" >&2; }
+ok()   { printf '%s\n' "${c_green}✓${c_reset} $*" >&2; }
+warn() { printf '%s\n' "${c_yellow}!${c_reset} $*" >&2; }
+die()  { printf '%s\n' "${c_red}✗ $*${c_reset}" >&2; exit 1; }
+
+# The header above, up to its closing rule.
+usage() { awk 'NR > 2 && /^# =====/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "${HERE}/okyouin"; }
+
+need_env() { [ -f "${ENV_FILE}" ] || die "No .env found — install first:  ./okyouin install   (it runs ./install.sh)"; }
+
+# set_compose <the compose subcommand it is for> — COMPOSE with this host's files. A
+# command that starts containers is refused when an HA node's overlay is missing (a plain
+# Postgres on Patroni's data, ha-compose.sh says why).
+set_compose() {
+    if [ ! -f "${HERE}/lib/ha-compose.sh" ]; then
+        grep -Eq '^[[:space:]]*(export[[:space:]]+)?(OKYOUIN_HA|OKYOUIN_ROLE)[[:space:]]*=' "${ENV_FILE}" 2>/dev/null \
+            && die "ha-compose.sh is missing beside this wrapper, and .env is an HA node's or a witness's — re-extract the complete bundle."
+        return 0
+    fi
+    # shellcheck source=lib/ha-compose.sh
+    . "${HERE}/lib/ha-compose.sh"
+    ha_compose_files "${HERE}" "${ENV_FILE}" "$1" || exit 1
+    HOST_STATE="${HA_STATE}"
+    COMPOSE=(docker compose --project-directory "${HERE}" --env-file "${ENV_FILE}" "${HA_COMPOSE_FILES[@]}")
+}
+# The api-side commands exist on a database node only.
+not_on_witness() {
+    [ "${HOST_STATE}" != witness ] || die "This host is an HA witness (OKYOUIN_ROLE=witness): it runs only the cluster's 3rd etcd voter, no
+   api and no database. Run '${CMD}' on a database node of the cluster.
+   What does run here: ./okyouin cluster renew-cert  ·  ./okyouin cluster rotate-ca  (its etcd-agent)  ·  ./okyouin diagnose --ha."
+}
+
+# ── Backend CLIs inside the running api (backend/app/scripts/<name>.py) ────────────
+# -T always: none of them prompts, and their output then pipes cleanly (taranac does the same).
+api_cli() {  # <script> <args…>
+    need_env; not_on_witness
+    local script="$1"; shift
+    exec "${COMPOSE[@]}" exec -T api python -m "app.scripts.${script}" "$@"
+}
+
+# A chosen password must not sit on a command line: the docker CLI's arguments are readable
+# by every user of this host (`ps`), and inside the container so are python's. It is piped
+# to the script's own --password-stdin (one line), whatever way the operator gave it.
+
+# Splits the arguments of reset-password / create-admin into the password (PW_VALUE, empty
+# when none was asked for) and the rest (PW_REST).
+PW_VALUE=""; PW_REST=()
+take_password_args() {
+    local mode="" a
+    PW_VALUE=""; PW_REST=()
+    while [ $# -gt 0 ]; do
+        a="$1"
+        case "${a}" in
+            --ask-password)   mode=ask; shift ;;
+            --password-stdin) mode=stdin; shift ;;
+            --password=*)     mode=arg; PW_VALUE="${a#--password=}"; shift ;;
+            --password)
+                [ $# -ge 2 ] || die "--password needs a value (better: --ask-password or --password-stdin)."
+                mode=arg; PW_VALUE="$2"; shift 2 ;;
+            *) PW_REST+=("${a}"); shift ;;
+        esac
+    done
+    case "${mode}" in
+        ask)
+            [ -t 0 ] || die "--ask-password needs a terminal to type on. Nothing was changed.
+   Without one, give the password on stdin:  printf '%s\\n' \"\$PW\" | ./okyouin ${CMD} … --password-stdin"
+            local again=""
+            read -rsp "New password: " PW_VALUE; echo >&2
+            read -rsp "Repeat it: " again; echo >&2
+            [ "${PW_VALUE}" = "${again}" ] || die "The two passwords differ. Nothing was changed."
+            ;;
+        stdin)
+            IFS= read -r PW_VALUE || true
+            PW_VALUE="${PW_VALUE%$'\r'}"
+            ;;
+        arg)
+            warn "--password puts the password in your shell history and, while this runs, in 'ps'."
+            warn "Next time use --ask-password (or --password-stdin). It is passed on to the api on stdin."
+            ;;
+    esac
+    if [ -n "${mode}" ] && [ -z "${PW_VALUE}" ]; then
+        die "The password is empty. Nothing was changed."
+    fi
+    return 0
+}
+
+api_cli_password() {  # <script> <args…> — like api_cli, with the password options taken care of
+    need_env; not_on_witness
+    local script="$1"; shift
+    take_password_args "$@"
+    if [ -z "${PW_VALUE}" ]; then
+        exec "${COMPOSE[@]}" exec -T api python -m "app.scripts.${script}" ${PW_REST[@]+"${PW_REST[@]}"}
+    fi
+    # printf is a shell builtin: the password is in no process's arguments on the way.
+    local rc=0
+    printf '%s\n' "${PW_VALUE}" \
+        | "${COMPOSE[@]}" exec -T api python -m "app.scripts.${script}" ${PW_REST[@]+"${PW_REST[@]}"} --password-stdin \
+        || rc=$?
+    PW_VALUE=""
+    exit "${rc}"
+}
+
+# ── Archives in the backups volume ──────────────────────────────────────────────
+# An archive name as the volume holds it: no path, no leading dot or dash, ends in .tar.
+valid_archive_name() {
+    printf '%s' "$1" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]*\.tar' && case "$1" in *.part.tar) return 1 ;; esac
+}
+
+# A one-off api container (no dependencies, no migrations: the entrypoint is replaced) that
+# runs a shell command with the backups volume mounted. Works whether the api runs or not.
+volume_sh() {  # <script> [args…] — "$1".. inside the script are the args
+    local script="$1"; shift
+    "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint sh api -c "${script}" sh "$@"
+}
+
+cmd_backup() {
+    need_env; not_on_witness
+    local sub="${1:-create}"
+    case "${sub}" in
+        create)
+            [ $# -le 1 ] || die "usage: ./okyouin backup [create]"
+            exec "${COMPOSE[@]}" exec -T api python -m app.scripts.backup create ;;
+        list)
+            [ $# -le 1 ] || die "usage: ./okyouin backup list"
+            exec "${COMPOSE[@]}" exec -T api python -m app.scripts.backup list ;;
+        export)
+            local name="${2:-}" dest="${3:-${OKYOUIN_CALLER_PWD}}"
+            [ -n "${name}" ] && [ $# -le 3 ] || die "usage: ./okyouin backup export <archive name> [<directory>]
+   The names: ./okyouin backup list"
+            valid_archive_name "${name}" || die "'${name}' is not an archive name (okyouin-backup-<UTC>.tar, as 'backup list' shows it)."
+            case "${dest}" in /*) ;; *) dest="${OKYOUIN_CALLER_PWD}/${dest}" ;; esac
+            while [ "${dest}" != / ] && [ "${dest%/}" != "${dest}" ]; do dest="${dest%/}"; done   # ~/ → no "//" (BR-6)
+            [ -d "${dest}" ] || die "${dest} is not a directory."
+            [ ! -e "${dest}/${name}" ] || die "${dest}/${name} already exists. Nothing was copied."
+            if ! volume_sh 'test -f "$1"' "${BACKUP_DIR_IN_CONTAINER}/${name}" >/dev/null 2>&1; then
+                die "No archive '${name}' in the backups volume. The names: ./okyouin backup list"
+            fi
+            local tmp; tmp="$(umask 077; mktemp "${dest}/.${name}.XXXXXX")"
+            # shellcheck disable=SC2064
+            trap "rm -f '${tmp}'" EXIT
+            volume_sh 'cat -- "$1"' "${BACKUP_DIR_IN_CONTAINER}/${name}" > "${tmp}" \
+                || die "Could not read ${name} out of the backups volume. Nothing was copied."
+            [ -s "${tmp}" ] || die "${name} came out empty. Nothing was copied."
+            mv "${tmp}" "${dest}/${name}"
+            trap - EXIT
+            ok "Copied ${name} → ${dest}/${name} (mode 600)."
+            warn "It opens only with secrets/master_key: keep a copy of that key off this host too, apart from the archive."
+            exit 0 ;;
+        -h|--help|help) usage; exit 0 ;;
+        *) die "unknown backup command: ${sub} (create, list, export)" ;;
+    esac
+}
+
+# ── The sealed etcd CA of an HA node (ha-compose.sh ha_seal_etcd_ca; HA-14, lab D13) ──
+# The api's mount of config/etcd-ca-sealed (docker-compose.ha.yml), as the running container has it.
+api_mounts_sealed() {
+    docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' okyouin-api 2>/dev/null \
+        | grep -q '/app/host/config/etcd-ca-sealed'
+}
+# Before up / start / restart / restore on an HA node: the mount's directory exists (a source
+# Docker creates is root-owned), and the CA is sealed again when its copy is missing or older
+# than the CA or the master key. Never stops the command: backups then say what is missing.
+seal_if_due() {
+    [ "${HOST_STATE}" = ha ] || return 0
+    ha_sealed_dir "${HERE}" || warn "config/etcd-ca-sealed cannot be created by $(id -un) — config/ is not writable (sudo chown \"\$(id -u):\$(id -g)\" ${HERE}/config)."
+    ha_sealed_ca_stale "${HERE}" || return 0
+    info "The etcd CA's sealed copy for this node's backups is missing or older than the CA / master key — sealing it ..."
+    if ha_seal_etcd_ca "${HERE}" "${ENV_FILE}"; then
+        ok "etcd CA sealed (${HA_SEALED_REL}): this node's backups carry it."
+    else
+        warn "The etcd CA was not sealed: ${HA_SEAL_ERR}."
+        warn "Why it matters: this node's backups go on WITHOUT the etcd CA (alert 'Backup without the etcd CA')."
+        warn "How: fix the cause, then  ./okyouin seal-etcd-ca  and  ./okyouin backup"
+    fi
+    return 0
+}
+
+# PG_ALLOW_CIDR as .env holds it, in the file okyouin-db reads at every start (ha-compose.sh
+# ha_pg_allow_file, HA-16): a value the wizard widened live then survives a restart or a reboot.
+# Written before the containers start (the mount's directory must exist, or Docker makes it as
+# root). Never stops the command.
+pg_allow_if_due() {
+    [ "${HOST_STATE}" = ha ] || return 0
+    ha_pg_allow_file "${HERE}" "${ENV_FILE}" && return 0
+    warn "PG_ALLOW_CIDR could not be written for the database's next start: ${HA_PG_ALLOW_ERR}."
+    warn "Why it matters: a restart of okyouin-db without it renders the PG_ALLOW_CIDR it was created with."
+    warn "How: fix the cause, then  ./okyouin up -d"
+    return 0
+}
+
+cmd_seal_etcd_ca() {
+    need_env
+    [ $# -eq 0 ] || die "usage: ./okyouin seal-etcd-ca   (no arguments)"
+    case "${HOST_STATE}" in
+        ha) ;;
+        witness) die "This host is an HA witness: it has no api and no backups, so there is nothing to seal here.
+   Run it on each database node of the cluster." ;;
+        *) die "This is not an HA database node (no OKYOUIN_HA=1 in .env): a single server's backup carries no
+   etcd CA, so there is nothing to seal. Nothing was changed." ;;
+    esac
+    info "Sealing config/etcd-ca under secrets/master_key into ${HA_SEALED_REL} (one-off container, no network) ..."
+    ha_seal_etcd_ca "${HERE}" "${ENV_FILE}" || die "Not sealed: ${HA_SEAL_ERR}. Nothing was changed.
+   This node's backups carry no etcd CA until it is sealed. Fix the cause, then run  ./okyouin seal-etcd-ca  again."
+    ok "Sealed: ${HA_SEALED_REL} (mode 0640, group $(ha_files_gid "${ENV_FILE}") = the api's files group; ciphertext under the master key)."
+    if api_mounts_sealed; then
+        info "Next: ./okyouin backup — the archive carries the CA, and this node's 'Backup without the etcd CA' alert resolves."
+    else
+        warn "The api container does not mount config/etcd-ca-sealed (it is not running, or it was created by an older bundle)."
+        warn "Create it on this bundle's files, then back up:  ./okyouin up -d  &&  ./okyouin backup"
+    fi
+    exit 0
+}
+
+# What a refusal of the cluster gate (restore preflight / db exit 5, 6, 7) means, and the way on.
+cluster_gate_text() {  # <exit code> <archive name> <host file or "">
+    local name="$2" src="$3" carry
+    if [ -n "${src}" ]; then
+        carry="copy ${src} to the leader"
+    else
+        carry="copy the archive there first — it is in THIS node's backups volume:
+       ./okyouin backup export ${name} <dir>     then copy <dir>/${name} to the leader"
+    fi
+    case "$1" in
+        5) printf '%s\n' "This node reaches no writable primary (CLUSTER_NO_PRIMARY): it is cut off from the cluster,
+   or a failover is under way. A restore must load into the cluster's one writable database.
+   Look:  ./okyouin cluster status   — and run the restore on the leader once a primary is reachable." ;;
+        6) printf '%s\n' "This node is not the cluster's leader (CLUSTER_RESTORE_NOT_LEADER; the leader is named above
+   when Patroni answers). A restore loads into the leader's database and reaches every other node by
+   replication; a replica cannot take it. Find the leader:  ./okyouin cluster status
+   then ${carry}
+   and run there:  ./okyouin restore ${name} …  (the same options)" ;;
+        7) printf '%s\n' "A database node does not stream from the leader now (CLUSTER_RESTORE_DEGRADED; named above).
+   A restore now would not reach it until it streams again, and a failover before that could promote
+   it without the restore. Either wait until every node streams (./okyouin cluster status), or go on
+   knowingly with the same command and  --allow-degraded" ;;
+    esac
+}
+
+# The archive's etcd CA after a committed restore (HA-14 for DEPLOY, taranac-restore.sh
+# etcd_ca_trusted): `restore etcd-ca` writes it into an empty staging directory with a verdict —
+# 0 trusted here / 14 no CA trusted here → install as config/etcd-ca (and seal on an HA node);
+# 13 another CA is trusted here → set aside as config/etcd-ca.restored-<UTC>; 12 none in it.
+# Never fails the restore: the database is committed; the cluster keeps the CA it runs on.
+restore_etcd_ca() {  # <archive path in the volume>
+    local in_volume="$1" stage vrc=0 when aside
+    local -a mounts=() trusted=()
+    when="$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! { mkdir -p "${HERE}/config" && stage="$(mktemp -d "${HERE}/config/.etcd-ca-restore.XXXXXX")"; }; then
+        warn "The archive's etcd CA was not looked at: config/ is not writable by $(id -un). The database IS restored;"
+        warn "config/etcd-ca stays as it is (the cluster keeps the CA it runs on)."
+        return 0
+    fi
+    chmod 700 "${stage}"
+    if [ -s "${HERE}/config/etcd-tls/ca.crt" ]; then
+        mounts+=(-v "${HERE}/config/etcd-tls/ca.crt:/trust/etcd-tls-ca.crt:ro"); trusted+=(--trusted /trust/etcd-tls-ca.crt)
+    fi
+    if [ -s "${HERE}/config/etcd-ca/ca.crt" ]; then
+        mounts+=(-v "${HERE}/config/etcd-ca/ca.crt:/trust/etcd-ca-ca.crt:ro"); trusted+=(--trusted /trust/etcd-ca-ca.crt)
+    fi
+    # Root inside (it reads the backups volume, owned by the api's uid); what it writes is
+    # handed to the operator, as the rest of config/.
+    "${COMPOSE[@]}" run --rm --no-deps -T --user 0 -e "OKYOUIN_OUT_OWNER=$(id -u):$(id -g)" -v "${stage}:/out" \
+        ${mounts[@]+"${mounts[@]}"} --entrypoint sh api -c \
+        'python -m app.scripts.restore etcd-ca "$@"; rc=$?; chown -R "${OKYOUIN_OUT_OWNER}" /out 2>/dev/null; exit "${rc}"' \
+        sh "${in_volume}" --out /out ${trusted[@]+"${trusted[@]}"} >/dev/null || vrc=$?
+    if { [ "${vrc}" = 0 ] || [ "${vrc}" = 13 ] || [ "${vrc}" = 14 ]; } \
+            && ! { [ -s "${stage}/ca.crt" ] && [ -s "${stage}/ca.key" ]; }; then
+        vrc=99   # a verdict without the files: never install (or set aside) an empty CA
+        echo "restore etcd-ca gave a verdict but wrote no ca.crt / ca.key." >&2
+    fi
+    case "${vrc}" in
+        0|14)
+            if [ -d "${HERE}/config/etcd-ca" ] && cmp -s "${stage}/ca.crt" "${HERE}/config/etcd-ca/ca.crt" \
+                    && cmp -s "${stage}/ca.key" "${HERE}/config/etcd-ca/ca.key"; then
+                rm -rf "${stage}"
+                ok "The archive's etcd CA is the one in config/etcd-ca already — left as it is."
+            else
+                if [ -e "${HERE}/config/etcd-ca" ]; then
+                    aside="config/etcd-ca.before-restore-${when}"
+                    mv "${HERE}/config/etcd-ca" "${HERE}/${aside}" && chmod -R go-rwx "${HERE}/${aside}" \
+                        || { rm -rf "${stage}"; warn "config/etcd-ca could not be set aside, so the archive's etcd CA was NOT installed; config/etcd-ca stays as it is."; return 0; }
+                fi
+                if ! mv "${stage}" "${HERE}/config/etcd-ca"; then
+                    rm -rf "${stage}"
+                    [ -z "${aside:-}" ] || mv "${HERE}/${aside}" "${HERE}/config/etcd-ca" || true
+                    warn "The archive's etcd CA could not be put in place; config/etcd-ca stays as it was."
+                    return 0
+                fi
+                chmod 700 "${HERE}/config/etcd-ca"
+                if [ "${vrc}" = 0 ]; then
+                    ok "The archive's etcd CA (one this cluster trusts) is installed as config/etcd-ca."
+                else
+                    ok "The archive's etcd CA is installed as config/etcd-ca: this host trusted none, so it is the only one there is."
+                    [ "${HOST_STATE}" = ha ] || info "  A later ./lib/ha-convert.sh --prepare builds the cluster on this CA (it keeps a CA it finds)."
+                fi
+                [ -z "${aside:-}" ] || info "  The previous config/etcd-ca is kept as ${aside} (it holds a CA private key): rm -rf ${aside} once you are sure."
+            fi
+            if [ "${HOST_STATE}" = ha ]; then
+                if ha_seal_etcd_ca "${HERE}" "${ENV_FILE}"; then
+                    ok "etcd CA sealed again for this node's backups."
+                else
+                    warn "The etcd CA was not sealed: ${HA_SEAL_ERR}. Fix the cause, then  ./okyouin seal-etcd-ca"
+                fi
+            fi ;;
+        13)
+            aside="config/etcd-ca.restored-${when}"
+            mv "${stage}" "${HERE}/${aside}" && chmod -R go-rwx "${HERE}/${aside}" || aside="${stage#"${HERE}/"}"
+            warn "The archive's etcd CA is NOT the CA this host trusts: it was taken before a CA rotation, or it is"
+            warn "another cluster's. Installed, this node would sign certificates no member trusts — so it was not:"
+            warn "  · config/etcd-ca is kept as it was (the CA the cluster runs on)"
+            warn "  · the archive's copy is in ${aside} (it holds a CA private key). Nothing needs it; once you are"
+            warn "    sure this is the right cluster, delete it:  rm -rf ${aside}" ;;
+        12)
+            rm -rf "${stage}"
+            if [ "${HOST_STATE}" = ha ]; then
+                warn "The archive carries no etcd CA (written before this node sealed it). config/etcd-ca stays as it is — the"
+                warn "cluster keeps the CA it runs on; only that archive cannot give a rebuilt cluster its CA."
+            fi ;;
+        *)
+            rm -rf "${stage}"
+            warn "The archive's etcd CA could not be written out (exit ${vrc}, reason above). The database IS restored;"
+            warn "config/etcd-ca stays as it is, and the cluster keeps the CA it runs on." ;;
+    esac
+    return 0
+}
+
+# What every install of OkYouIn has of its own in .env: install.sh / env-secrets.sh generate the
+# secrets per host, OKYOUIN_FILES_GID is this host's group, OKYOUIN_VERSION is the release it runs.
+# A difference there is no setting to carry over (BR-7).
+ENV_INSTALL_OWN="POSTGRES_PASSWORD SECRET_KEY RADIUS_INTERNAL_TOKEN INITIAL_ADMIN_PASSWORD POSTGRES_REPLICATION_PASSWORD PATRONI_REST_PASSWORD OKYOUIN_FILES_GID OKYOUIN_VERSION"
+ENV_INSTALL_OWN_SHOWN="OKYOUIN_VERSION, OKYOUIN_FILES_GID"
+# The settings of an env file as KEY=VALUE lines (sorted; the last assignment of a key wins),
+# without comments, blank lines and ENV_INSTALL_OWN.
+env_settings() {  # <file>
+    awk -v skip=" ${ENV_INSTALL_OWN} " '
+        /^[[:space:]]*(#|$)/ { next }
+        { line = $0; sub(/^[[:space:]]*export[[:space:]]+/, "", line); sub(/\r$/, "", line)
+          k = line; sub(/=.*/, "", k); gsub(/[[:space:]]/, "", k)
+          if (k == "" || index(skip, " " k " ")) next
+          v[k] = line }
+        END { for (k in v) print v[k] }' "$1" | LC_ALL=C sort
+}
+# The names of the settings two env files disagree on ("A, B"), empty when none. Names only:
+# the values may be secrets.
+env_settings_differ() {  # <file> <file>
+    local a b names
+    a="$(env_settings "$1")"; b="$(env_settings "$2")"
+    [ "${a}" != "${b}" ] || return 0
+    names="$(LC_ALL=C comm -3 <(printf '%s\n' "${a}") <(printf '%s\n' "${b}") | sed -E 's/^[[:space:]]+//; s/=.*//' \
+        | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | LC_ALL=C sort -u | paste -sd, - | sed 's/,/, /g')"
+    printf '%s\n' "${names:-lines that are no KEY=VALUE setting}"
+}
+
+# The archive's host .env after a committed restore (taranac: never copied back over the running
+# one — it holds THIS install's database passwords and topology). `restore env` writes it into a
+# private staging directory; it lands beside .env as .env.from-backup-<UTC> (mode 600), unless it
+# is the same as .env. 12 = the archive carries none. Never fails the restore; never prints it.
+restore_host_env() {  # <archive path in the volume>
+    local in_volume="$1" stage vrc=0 kept
+    kept=".env.from-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! stage="$(mktemp -d "${HERE}/.env-restore.XXXXXX")"; then
+        warn "The archive's .env was not looked at: ${HERE} is not writable by $(id -un). The database IS restored; .env is as it was."
+        return 0
+    fi
+    chmod 700 "${stage}"
+    "${COMPOSE[@]}" run --rm --no-deps -T --user 0 -e "OKYOUIN_OUT_OWNER=$(id -u):$(id -g)" -v "${stage}:/out" \
+        --entrypoint sh api -c \
+        'python -m app.scripts.restore env "$@"; rc=$?; chown -R "${OKYOUIN_OUT_OWNER}" /out 2>/dev/null; exit "${rc}"' \
+        sh "${in_volume}" --out /out >/dev/null || vrc=$?
+    local differ=""
+    case "${vrc}" in
+        0)
+            [ -s "${stage}/env" ] && differ="$(env_settings_differ "${stage}/env" "${ENV_FILE}")"
+            if [ ! -s "${stage}/env" ]; then
+                warn "restore env wrote no file; .env is as it was."
+            elif cmp -s "${stage}/env" "${ENV_FILE}"; then
+                ok "The archive's .env is the same as this host's — nothing to do."
+            elif [ -z "${differ}" ]; then
+                ok "The archive's .env differs from this host's only in what each install has of its own (generated"
+                ok "  secrets, ${ENV_INSTALL_OWN_SHOWN}) and in comments — those stay this install's: nothing to do."
+            elif mv "${stage}/env" "${HERE}/${kept}" && chmod 600 "${HERE}/${kept}"; then
+                info "The archive's .env is kept as ${kept} (mode 600; it holds secrets). It was NOT applied:"
+                info "  .env stays this install's (its database passwords, versions and cluster settings run this host)."
+                info "  Settings that differ (generated secrets and comments left out; values not shown): ${differ}"
+                info "  Look at them:  grep -nE '^(${differ//, /|})=' ${kept} .env   — copy what you need into .env, then  ./okyouin up -d"
+                info "  Delete it once you are done:  rm ${kept}"
+            else
+                warn "The archive's .env could not be put beside .env; .env is as it was."
+            fi ;;
+        12) info "The archive carries no .env (made before backups carried it, or .env was unreadable then): .env is as it was." ;;
+        *)  warn "The archive's .env could not be written out (exit ${vrc}, reason above). The database IS restored; .env is as it was." ;;
+    esac
+    rm -rf "${stage}"
+    return 0
+}
+
+# A compose command whose progress lines ("Container … Stopping / Started / Healthy") are noise
+# on success; on a failure they are what the operator needs, so they are shown then (BR-6).
+compose_quiet() {  # <compose args…>
+    local log rc=0
+    log="$(mktemp)"
+    "${COMPOSE[@]}" "$@" >"${log}" 2>&1 || rc=$?
+    [ "${rc}" -eq 0 ] || sed 's/^/   /' "${log}" >&2
+    rm -f "${log}"
+    return "${rc}"
+}
+
+# ── restore: the same-host restore procedure in one command ──
+cmd_restore() {
+    need_env; not_on_witness
+    local archive="" assume_yes=0 force=0 allow_degraded=0 a
+    local -a db_flags=()
+    while [ $# -gt 0 ]; do
+        a="$1"
+        case "${a}" in
+            --yes|-y)    assume_yes=1; shift ;;
+            --force)     force=1; db_flags+=(--force); shift ;;
+            --no-backup) db_flags+=(--no-backup); shift ;;
+            --allow-degraded) allow_degraded=1; shift ;;
+            -h|--help)   usage; exit 0 ;;
+            --)          shift; [ $# -gt 0 ] && archive="$1"; break ;;
+            --master-key|--master-key=*|--master-key-file|--master-key-file=*)
+                die "restore uses the key this installation runs on (secrets/master_key); it takes none.
+   On a new host, install with the old key first:  OKYOUIN_MASTER_KEY_FILE=<file> ./okyouin install
+   (INSTALL.md, 'Restore on a new host'). Nothing was changed." ;;
+            -*)          die "unknown option: ${a} (supported: --yes, --force, --no-backup, --allow-degraded)" ;;
+            *)           [ -z "${archive}" ] || die "one archive at a time (got '${archive}' and '${a}')"
+                         archive="${a}"; shift ;;
+        esac
+    done
+    [ -n "${archive}" ] || die "usage: ./okyouin restore <archive> [--yes] [--force] [--no-backup] [--allow-degraded]"
+    if [ "${allow_degraded}" = 1 ]; then
+        if [ "${HOST_STATE}" = ha ]; then
+            db_flags+=(--allow-degraded)
+        else
+            warn "--allow-degraded is for a cluster node; this is a single server — ignored."
+            allow_degraded=0
+        fi
+    fi
+
+    # Where the archive is: a file on this host (relative = where you stood), else a name
+    # already in the backups volume.
+    local host_file="" name
+    case "${archive}" in
+        /*) [ -f "${archive}" ] && host_file="${archive}" ;;
+        *)  [ -f "${OKYOUIN_CALLER_PWD}/${archive}" ] && host_file="${OKYOUIN_CALLER_PWD}/${archive}" ;;
+    esac
+    name="${archive##*/}"
+    valid_archive_name "${name}" || die "'${name}' cannot be restored under that name: letters, digits and . _ -, ending in .tar
+   (rename the file, e.g. okyouin-backup-<UTC>.tar). Nothing has been changed."
+    local in_volume="${BACKUP_DIR_IN_CONTAINER}/${name}"
+
+    # A cluster node: may a restore run HERE, now? Asked before anything is copied or stopped,
+    # so a refusal costs no downtime (lab D14: 46 s of console / sign-in outage and a RADIUS
+    # restart for a refusal on a replica). The load asks the same again (a failover between).
+    if [ "${HOST_STATE}" = ha ]; then
+        info "Cluster: checking that this node is the leader and every database node streams from it ..."
+        local prc=0
+        local -a pre_flags=(); [ "${allow_degraded}" = 1 ] && pre_flags=(--allow-degraded)
+        "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python api -m app.scripts.restore preflight \
+            ${pre_flags[@]+"${pre_flags[@]}"} || prc=$?
+        case "${prc}" in
+            0) ;;
+            5|6|7) printf '%s\n' "${c_red}✗ Not restored: $(cluster_gate_text "${prc}" "${name}" "${host_file}")
+   Nothing has been changed and nothing was stopped (preflight exit ${prc}).${c_reset}" >&2
+                   exit "${prc}" ;;
+            *) die "Not restored: the cluster check could not run (preflight exit ${prc}, its words above).
+   Nothing has been changed and nothing was stopped. Look at:  ./okyouin cluster status  and  ./okyouin ps" ;;
+        esac
+    fi
+
+    if [ -n "${host_file}" ]; then
+        local have
+        if have="$(volume_sh 'test -f "$1" && sha256sum "$1" | cut -d" " -f1' "${in_volume}" 2>/dev/null)" && [ -n "${have}" ]; then
+            [ "${have}" = "$(sha256sum "${host_file}" | cut -d' ' -f1)" ] \
+                || die "The backups volume already holds a different archive named ${name}. Nothing has been changed.
+   Rename your file, or restore the one in the volume by its name alone:  ./okyouin restore ${name}"
+            info "${name} is already in the backups volume (same content)."
+        else
+            info "Copying ${host_file} into the backups volume ..."
+            volume_sh 'cat > "$1.part" && mv "$1.part" "$1" || { rm -f "$1.part"; exit 1; }' "${in_volume}" < "${host_file}" \
+                || die "Could not copy the archive into the backups volume. Nothing has been changed."
+        fi
+    elif ! volume_sh 'test -f "$1"' "${in_volume}" >/dev/null 2>&1; then
+        die "Archive not found: not a file on this host (${archive}), and no ${name} in the backups volume.
+   The archives in the volume: ./okyouin backup list. Nothing has been changed."
+    fi
+
+    # Every gate before any downtime (BR-1): the key this installation runs on, the archive's
+    # version and schema against the running database, what it holds — the api still serves.
+    info "Checking ${name}: this installation's master key, the archive's version and schema (the api keeps running) ..."
+    local crc=0
+    local -a chk_flags=(); [ "${force}" = 1 ] && chk_flags=(--force)
+    "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python api -m app.scripts.restore check "${in_volume}" \
+        ${chk_flags[@]+"${chk_flags[@]}"} || crc=$?
+    case "${crc}" in
+        0) ;;
+        2) printf '%s\n' "${c_red}✗ Not restored: this installation's master key does not open ${name} (exit 2; it was made
+   with another key, or secrets/master_key is not a valid key — above). Nothing was changed and nothing was stopped.
+   On this host only an archive made with the current key can be restored. To restore it, install a
+   new host with the archive's key:  OKYOUIN_MASTER_KEY_FILE=<that key> ./install.sh  (INSTALL.md, section 7).${c_reset}" >&2
+           exit 2 ;;
+        3) printf '%s\n' "${c_red}✗ Not restored: ${name} is of a newer release, or of a schema this release cannot migrate
+   forward from (exit 3; the reason and the way on are above). Nothing was changed and nothing was stopped.${c_reset}" >&2
+           exit 3 ;;
+        *) die "Could not check the archive (exit ${crc}, above). Nothing was changed and nothing was stopped." ;;
+    esac
+
+    # The typed 'yes' — still before anything is stopped. Without a terminal to type it on, the
+    # refusal comes after the checks, so a wrong key or version is told as such (BR-3).
+    if [ "${assume_yes}" -eq 0 ]; then
+        if ! [ -t 0 ]; then
+            printf '%s\n' "${c_red}✗ Not restored: not confirmed (exit 4). restore asks you to type 'yes' before it erases this
+   system's configuration, and there is no terminal here to type it on. Run it from a terminal, or
+   confirm up front:  ./okyouin restore ${archive} --yes
+   Nothing was changed and nothing was stopped.${c_reset}" >&2
+            exit 4
+        fi
+        local reply=""
+        {
+            echo
+            echo "${c_bold}WARNING: this ERASES the current configuration (users, MFA enrolments, applications, policies,"
+            echo "settings) and replaces it with the archive's. Every console session ends.${c_reset}"
+            echo "The api stops only after you confirm; the restore then takes about a minute or two."
+        } >&2
+        printf '%s' "Type 'yes' to continue: " >&2
+        read -r reply || reply=""
+        case "${reply}" in
+            yes|YES|Yes) ;;
+            *) printf '%s\n' "${c_red}✗ Not restored: not confirmed (exit 4). Nothing was changed and nothing was stopped.${c_reset}" >&2
+               exit 4 ;;
+        esac
+    fi
+
+    # The safety backup of an HA node carries the etcd CA only when it is sealed (D13).
+    seal_if_due
+    pg_allow_if_due
+
+    info "Stopping the api (nothing may write during the load) ..."
+    compose_quiet stop api || die "Could not stop the api (above), so nothing was loaded. Nothing was changed.
+   Look at:  ./okyouin ps  — and start it again if it is down:  ./okyouin up -d"
+    local rc=0
+    # --entrypoint python: the image's entrypoint would first run `alembic upgrade head` on the
+    # database about to be replaced (D8); the api ran on it, so it is at head already. --yes:
+    # confirmed above; --wrapped: its summary is on the screen already, no inner hints.
+    "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python api -m app.scripts.restore db "${in_volume}" --yes --wrapped \
+        ${db_flags[@]+"${db_flags[@]}"} || rc=$?
+    local up_rc=0
+    if [ "${rc}" -eq 0 ]; then
+        info "Starting the api again, then RADIUS and winbind (they re-read the regenerated configuration) ..."
+        compose_quiet up -d --wait api || up_rc=$?
+        compose_quiet restart radius winbind || up_rc=$?
+    else
+        # Nothing was committed: RADIUS and winbind run on what they had; only the api comes back.
+        info "Starting the api again (nothing was loaded; RADIUS and winbind were not touched) ..."
+        compose_quiet up -d --wait api || up_rc=$?
+    fi
+    case "${rc}" in
+        0) ok "Restored ${name}: the api, RADIUS and winbind run on it." ;;
+        2) warn "Not restored: the running master key does not open ${name} (exit 2). Nothing was changed." ;;
+        3) warn "Not restored: ${name} is of a newer release or an unknown schema (exit 3, reason above). Nothing was changed." ;;
+        4) warn "Not restored: not confirmed (exit 4). Nothing was changed." ;;
+        5|6|7) warn "Not restored: $(cluster_gate_text "${rc}" "${name}" "${host_file}")"
+               warn "Nothing was changed (exit ${rc}: the cluster changed between the check and the load)." ;;
+        *) warn "Not restored (exit ${rc}, reason above). Nothing was changed." ;;
+    esac
+    if [ "${rc}" -eq 0 ]; then
+        restore_etcd_ca "${in_volume}"
+        restore_host_env "${in_volume}"
+        if [ "${HOST_STATE}" = ha ]; then
+            info "Cluster: the other database nodes take the restored data by replication — there is nothing to run on them."
+            info "  Each re-renders its RADIUS configuration within about 30 s; console sessions ended on every node."
+            info "  Check here that every node streams again, lag near 0:  ./okyouin cluster status"
+            [ "${allow_degraded}" = 0 ] || warn "  --allow-degraded: the node(s) named above get the restore only once they stream again —
+     watch  ./okyouin cluster status  until they do; do not switch over to one of them before."
+        fi
+        info "Status after the restore (./okyouin status):"
+        "${COMPOSE[@]}" ps >&2 || up_rc=1
+    fi
+    [ "${up_rc}" -eq 0 ] || warn "The stack did not come back healthy — look at:  ./okyouin ps  and  ./okyouin logs --tail 100 api"
+    exit "${rc}"
+}
+
+# ── uninstall: what install.sh, update and the stack created on this host, removed ──
+# Works without .env (a first install that stopped half way, or a directory whose .env is
+# gone): Docker's objects are found by the compose project label, not by the compose file.
+PROJECT=okyouin
+# OkYouIn's own images: every repository under this install's prefix, `<prefix>-<name>:<tag>` —
+# the stack's (api, web, radius, winbind, postgres-ha; postgres and etcd: the upstream images under
+# OkYouIn's own names, as the release archive carries them — N1) and what an appliance image or an
+# HA / Oky-Gate setup preloads beside them (etcd-agent, gate, docker CLI; BR-9). A name outside the
+# prefix is never OkYouIn's.
+cmd_uninstall() {
+    local keep_data=0 assume_yes=0 confirmed=0 not_member=0 a
+    while [ $# -gt 0 ]; do
+        a="$1"
+        case "${a}" in
+            --keep-data) keep_data=1 ;;
+            --yes|-y)    assume_yes=1 ;;
+            --confirm=DELETE-ALL-DATA) confirmed=1 ;;
+            --confirm=NOT-A-MEMBER) not_member=1 ;;
+            --confirm=*) die "the confirmation word is DELETE-ALL-DATA: --confirm=DELETE-ALL-DATA (on a cluster host whose cluster is gone, also --confirm=NOT-A-MEMBER)" ;;
+            -h|--help)   usage; exit 0 ;;
+            *) die "unknown option: ${a} (supported: --keep-data, --yes, --confirm=DELETE-ALL-DATA, --confirm=NOT-A-MEMBER)" ;;
+        esac
+        shift
+    done
+    [ "${OKYOUIN_CONFIRM:-}" = DELETE-ALL-DATA ] && confirmed=1
+    docker version >/dev/null 2>&1 || die "Cannot reach the Docker daemon (root, or a member of the docker group). Nothing was removed."
+    # A cluster member's data is not this host's to drop in silence: the ring and the other nodes
+    # still count it (taranac refuses `down -v` there for the same reason). Once the cluster has
+    # taken it out (remove-node / remove-witness on a database node that stays), the host is wiped
+    # like any other — asked of the OTHER members, never of its own etcd (a removed member's view is
+    # stale). Nobody answers = UNKNOWN: only on --confirm=NOT-A-MEMBER (HA-16).
+    if [ "${HOST_STATE}" = ha ] || [ "${HOST_STATE}" = witness ]; then
+        local me ringf how
+        me="$(env_get NODE_ADDRESS)"
+        if [ "${HOST_STATE}" = ha ]; then
+            how="on a database node that stays:  ./okyouin cluster remove-node --node $(env_get OKYOUIN_NODE_NAME)
+   (the cluster's last database node goes back to a standalone server instead:  ./ha-deconvert.sh)"
+        else
+            how="on a database node:  ./okyouin cluster remove-witness   (then here:  ./witness-join.sh --leave)"
+        fi
+        ringf="$(mktemp)"
+        if ha_ring_from_peers "${HERE}" "${ENV_FILE}" "${ringf}"; then
+            if [ -n "${me}" ] && grep -qF "//${me}:2380" "${ringf}"; then
+                rm -f "${ringf}"
+                die "This host (${me}) is still a member of its HA cluster (asked at ${HA_RING_EP}). Nothing was removed.
+   Uninstalling it would take a voting member and a copy of the cluster's state away without the cluster
+   knowing. Take it out of the cluster first, ${how}
+   then run this again here."
+            fi
+            ok "The cluster (asked at ${HA_RING_EP}) no longer lists ${me:-this host}: it is safe to remove."
+        elif [ "${not_member}" = 1 ]; then
+            warn "No member of the cluster answers (${HA_RING_TRIED:-no endpoint in .env}) — going on on your word (--confirm=NOT-A-MEMBER)."
+        else
+            rm -f "${ringf}"
+            die "This host belongs to an HA cluster, and none of its other members answers (${HA_RING_TRIED:-no endpoint in .env}),
+   so it cannot be checked that the cluster no longer counts it. Nothing was removed.
+   If the cluster is merely unreachable, fix that and take this host out ${how}
+   If that cluster is gone for good (every other machine wiped or lost), say so:
+     ./okyouin uninstall --confirm=NOT-A-MEMBER --confirm=DELETE-ALL-DATA"
+        fi
+        rm -f "${ringf}"
+    fi
+    [ "${HOST_STATE}" = witness ] && PROJECT=okyouin-witness
+
+    # Another directory's installation is removed from there (its .env names its images).
+    local dirs other=""
+    dirs="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" \
+              --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sed '/^$/d' | sort -u)"
+    while IFS= read -r a; do
+        [ -n "${a}" ] && [ "${a}" != "${HERE}" ] && [ -d "${a}" ] && other="${a}"
+    done <<<"${dirs}"
+    [ -z "${other}" ] || die "The OkYouIn stack on this host was installed from ${other}, not from here. Nothing was removed.
+   Remove it from there:  cd ${other} && ./okyouin uninstall"
+
+    local prefix
+    prefix="$(env_get OKYOUIN_IMAGE_PREFIX)"; prefix="${prefix:-ghcr.io/taranaclabs/okyouin}"
+    local -a containers=() volumes=() networks=() images=() files=()
+    mapfile -t containers < <(docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Names}}' 2>/dev/null | sed '/^$/d')
+    mapfile -t volumes    < <(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null | sed '/^$/d')
+    mapfile -t networks   < <(docker network ls --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Name}}' 2>/dev/null | sed '/^$/d')
+    # OkYouIn's own images under this install's prefix, every name and version (pulled, loaded or preloaded).
+    mapfile -t images < <(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | while IFS= read -r a; do
+                              case "${a}" in "${prefix}-"*:*) case "${a}" in *:"<none>") ;; *) printf '%s\n' "${a}" ;; esac ;; esac
+                          done | sort -u)
+    for a in "${HERE}/dry-run" "${HERE}/.okyouin-update.lock" "${HERE}/.okyouin-update.log" "${HERE}/.okyouin-install-incomplete"; do [ -e "${a}" ] && files+=("${a}"); done
+    if [ "${keep_data}" = 0 ]; then
+        # config/: an HA node's etcd CA and certificates; .env.bak-*: the copies ha-convert keeps.
+        for a in "${HERE}/.env" "${HERE}/secrets" "${HERE}/config" "${HERE}"/.env.bak-* "${HERE}"/.okyouin-update-*; do [ -e "${a}" ] && files+=("${a}"); done
+    fi
+
+    if [ ${#containers[@]} -eq 0 ] && [ ${#volumes[@]} -eq 0 ] && [ ${#networks[@]} -eq 0 ] && [ ${#images[@]} -eq 0 ] && [ ${#files[@]} -eq 0 ]; then
+        ok "Nothing of OkYouIn is installed here: no container, volume, network, image or configuration file."
+        exit 0
+    fi
+    {
+        echo "${c_bold}This removes:${c_reset}"
+        [ ${#containers[@]} -eq 0 ] || echo "  containers: ${containers[*]}"
+        [ ${#networks[@]} -eq 0 ]   || echo "  networks:   ${networks[*]}"
+        if [ "${keep_data}" = 0 ]; then
+            [ ${#volumes[@]} -eq 0 ] || echo "  volumes:    ${volumes[*]}   — the database, the backups, the TLS certificate"
+        fi
+        [ ${#images[@]} -eq 0 ]     || echo "  images:     ${images[*]}"
+        [ ${#files[@]} -eq 0 ]      || echo "  files:      ${files[*]#"${HERE}/"}"
+        echo "${c_bold}It leaves:${c_reset}"
+        echo "  · this bundle directory ${HERE} — yours (you unpacked it): rm -rf ${HERE} when done"
+        echo "  · every image under another name, e.g. this host's own postgres:16-alpine or quay.io/coreos/etcd:"
+        echo "    OkYouIn runs its copies under ${prefix}-postgres / -etcd (removed above) and never retags yours."
+        echo "    Every image under ${prefix}-* is OkYouIn's and is removed (listed above); one a container outside"
+        echo "    this stack still uses stays, and is named at the end"
+        [ -d "${HERE}/diagnostics" ] && echo "  · diagnostics/ — support archives you collected; delete them when support is done"
+        if [ "${keep_data}" = 1 ]; then
+            echo "  · --keep-data: the volumes (${volumes[*]:-none}), .env and secrets/ — ./okyouin install starts it again as it was"
+            echo "    (the images are removed: offline, give the release's archive again: ./okyouin install --images <okyouin-images-…tar.zst>)"
+        fi
+        echo "  · Docker itself, and every container, volume and image that is not OkYouIn's"
+    } >&2
+    if [ "${keep_data}" = 0 ] && { [ ${#volumes[@]} -gt 0 ] || [ -e "${HERE}/secrets" ]; }; then
+        warn "The master key (secrets/master_key) is deleted too: an archive made by this installation can then"
+        warn "be restored only with a copy of that key kept elsewhere. Copy archives out first if you want them:"
+        warn "  ./okyouin backup list   ·   ./okyouin backup export <name> <dir>   ·   cp secrets/master_key <safe place>"
+    fi
+
+    if [ "${keep_data}" = 1 ]; then
+        if [ "${assume_yes}" = 0 ]; then
+            [ -t 0 ] || die "No terminal to confirm on. Nothing was removed. Confirm up front:  ./okyouin uninstall --keep-data --yes"
+            local reply=""
+            printf '%s' "Remove the containers, networks and images listed above? [y/N] " >&2
+            read -r reply || reply=""
+            case "${reply}" in y|Y|yes|YES) ;; *) die "Aborted. Nothing was removed." ;; esac
+        fi
+    elif [ "${confirmed}" = 0 ]; then
+        [ -t 0 ] || die "This deletes the data, and there is no terminal to confirm on. Nothing was removed.
+   Confirm in words:  ./okyouin uninstall --confirm=DELETE-ALL-DATA"
+        local word=""
+        printf '%s' "Type DELETE-ALL-DATA to remove all of the above: " >&2
+        read -r word || word=""
+        [ "${word}" = DELETE-ALL-DATA ] || die "Not confirmed. Nothing was removed."
+    fi
+
+    # Containers and networks (and volumes) first: an image in use cannot be removed.
+    local -a down_args=(down --remove-orphans); [ "${keep_data}" = 0 ] && down_args+=(-v)
+    if [ -f "${ENV_FILE}" ]; then
+        "${COMPOSE[@]}" "${down_args[@]}" >&2 || warn "docker compose down reported an error (above); removing what is left one by one."
+    else
+        docker compose -p "${PROJECT}" "${down_args[@]}" >&2 || warn "docker compose down reported an error (above); removing what is left one by one."
+    fi
+    local -a kept=()
+    for a in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null); do
+        docker rm -f "${a}" >/dev/null 2>&1 || kept+=("container ${a}")
+    done
+    for a in $(docker network ls -q --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null); do
+        docker network rm "${a}" >/dev/null 2>&1 || kept+=("network ${a}")
+    done
+    if [ "${keep_data}" = 0 ]; then
+        for a in $(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null); do
+            docker volume rm "${a}" >/dev/null 2>&1 || kept+=("volume ${a}")
+        done
+    fi
+    for a in ${images[@]+"${images[@]}"}; do
+        docker image rm "${a}" >/dev/null 2>&1 || kept+=("image ${a} (in use by a container outside this stack?)")
+    done
+    for a in ${files[@]+"${files[@]}"}; do
+        rm -rf -- "${a}" 2>/dev/null || kept+=("${a} (not removable by $(id -un): sudo rm -rf '${a}')")
+    done
+    if [ ${#kept[@]} -gt 0 ]; then
+        printf '%s\n' "${c_red}✗ Uninstalled, except (could not be removed):${c_reset}" >&2
+        printf '      %s\n' "${kept[@]}" >&2
+        printf '%s\n' "  Remove those by hand as shown, or re-run  ./okyouin uninstall  once their cause is gone." >&2
+        exit 1
+    fi
+    if [ "${keep_data}" = 1 ]; then
+        ok "OkYouIn's containers, networks and images are removed; the data and configuration stay. ./okyouin install brings it back (offline: ./okyouin install --images <archive>)."
+    else
+        ok "OkYouIn is removed from this host. This directory (${HERE}) is still here: rm -rf ${HERE} when you no longer need it."
+    fi
+    exit 0
+}
+
+# `status`: what `ps` shows, and on a cluster node the cluster's verdict under it (the api's
+# `cluster status`). On a witness only its containers (it has no api).
+cmd_status() {
+    [ $# -eq 0 ] || { [ "$1" = -h ] || [ "$1" = --help ]; } || die "status takes no arguments (./okyouin ps <args> for compose's own options)."
+    if [ $# -gt 0 ]; then usage; exit 0; fi
+    if [ ! -f "${ENV_FILE}" ]; then
+        # No .env: nothing installed here — or a witness host before it joined / after it left,
+        # which install.sh is the wrong advice for (S8b-14).
+        local left="" f
+        for f in "${HERE}"/.env.left-*; do [ -e "${f}" ] && left="${f}"; done
+        if [ -n "${left}" ]; then
+            echo "Nothing of OkYouIn runs on this host: it was a cluster's witness and left (${left##*/} is its last .env)."
+            echo "  To be a witness again: on a database node, ./okyouin cluster add-witness --address <this host>, then the"
+            echo "  ./witness-join.sh command it prints, here. To run a server here instead: ./okyouin install"
+        elif docker inspect okyouin-witness-etcd >/dev/null 2>&1; then
+            echo "This host runs a witness etcd (okyouin-witness-etcd) but has no .env: its join did not finish."
+            echo "  Run the ./witness-join.sh command the database node prints again, or remove it: ./witness-join.sh --leave"
+        else
+            echo "Nothing of OkYouIn is installed in ${HERE} (no .env)."
+            echo "  A server: ./okyouin install   ·   a cluster's witness: the ./witness-join.sh command a database node prints"
+            echo "  (./okyouin cluster add-witness there)."
+        fi
+        exit 0
+    fi
+    local rc=0
+    "${COMPOSE[@]}" ps || rc=$?
+    case "${HOST_STATE}" in
+        ha)
+            echo
+            "${COMPOSE[@]}" exec -T api python -m app.scripts.cluster status || rc=$? ;;
+        witness)
+            echo
+            echo "This host is the cluster's witness (its etcd only). The cluster's verdict: ./okyouin cluster status on a database node." ;;
+    esac
+    exit "${rc}"
+}
+
+# A value of .env (empty when there is none).
+env_get() {
+    [ -f "${ENV_FILE}" ] || return 0
+    # `|| true`: an absent key is an empty value — under pipefail a grep that matches nothing made
+    # `x="$(env_get KEY)"` end the wrapper without a word (seen in HA-16's tests: uninstall).
+    grep -aE "^[[:space:]]*(export[[:space:]]+)?$1=" "${ENV_FILE}" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//' | tr -d '"'"'"'\r' || true
+}
+
+# ── Dispatch ────────────────────────────────────────────────────────────────────
+CMD="${1:-}"
+case "${CMD}" in
+    ""|-h|--help|help) usage; exit 0 ;;
+esac
+# The verbs this wrapper knows: its own, and docker compose's own subcommands (passed through).
+# Anything else is refused here, not handed to compose (which would answer with its whole usage
+# and "unknown docker command").
+case "${CMD}" in
+    install|status|unlock|reset-mfa|installation-id|license-clock-reset|reset-password|create-admin|backup|restore|seal-etcd-ca|uninstall|diagnose|version|update|cluster|gate) ;;
+    attach|build|config|cp|create|down|events|exec|images|kill|logs|ls|pause|port|ps|pull|restart|rm|run|scale|start|stats|stop|top|unpause|up|wait) ;;
+    *) printf '%s\n' "${c_red}✗ unknown command: ${CMD}${c_reset}" "  The commands:  ./okyouin --help" >&2
+       exit 2 ;;
+esac
+# ── install — the bundle's installer (install.sh), with the arguments as given ──
+# Before anything that asks Docker: it works without a .env, and install.sh does its own checks.
+# An HA cluster member or a witness is refused here, before install.sh runs: a re-run there would
+# rewrite that node's .env (a backfilled secret differs from the other nodes') and restart its
+# database outside the cluster's own procedures.
+if [ "${CMD}" = install ]; then
+    shift
+    [ -f "${HERE}/install.sh" ] || die "install.sh is missing beside this wrapper — re-extract the complete bundle. Nothing was changed."
+    case " $* " in *" -h "*|*" --help "*) exec bash "${HERE}/install.sh" --help ;; esac
+    member=""
+    if [ -f "${HERE}/lib/ha-compose.sh" ]; then
+        # shellcheck source=lib/ha-compose.sh
+        . "${HERE}/lib/ha-compose.sh"
+        case "$(ha_state "${ENV_FILE}")" in
+            witness)    member="an HA witness (OKYOUIN_ROLE=witness in .env)" ;;
+            ha)         member="a database node of an HA cluster (OKYOUIN_HA=1 in .env)" ;;
+            converting) member="a node being converted into an HA cluster (cluster keys in .env)" ;;
+        esac
+    elif grep -Eq '^[[:space:]]*(export[[:space:]]+)?(OKYOUIN_HA|OKYOUIN_ROLE)[[:space:]]*=' "${ENV_FILE}" 2>/dev/null; then
+        member="an HA cluster member or witness (.env says so)"
+    fi
+    [ -n "${member}" ] || [ ! -f "${HERE}/config/cluster.yml" ] || member="part of a declared HA cluster (config/cluster.yml)"
+    if [ -n "${member}" ]; then
+        die "This host is ${member}: ./okyouin install is the standalone install
+   from this bundle and is not run on a cluster host. Nothing was changed.
+   · the cluster's state:          ./okyouin cluster status   (on a database node)
+   · bring this node in line:      ./okyouin cluster sync
+   · a newer release:              ./okyouin update
+   · start what is stopped here:   ./okyouin up -d
+   HA.md (beside this wrapper) has the runbook."
+    fi
+    export OKYOUIN_INSTALL_AGAIN="./okyouin install"
+    exec bash "${HERE}/install.sh" "$@"
+fi
+# ── gate — make THIS host an Oky-Gate (gate/oky-gate-install.sh), from the join code the core shows ──
+# A gate host has no core install: no .env, no compose project of the core, nothing healed. The join
+# code (okyg1. + base64url of {"core","host","token"}) is decoded here; the token reaches the installer
+# on stdin, never as its argument. Not root: re-run under sudo, the code handed over on stdin.
+# The same decoder is in gate/oky-gate-install.sh (--join-code).
+decode_join_code() {  # <code> -> JC_CORE, JC_HOST, JC_TOKEN; 1 when it is not a valid code
+    local c b json
+    c="$(printf '%s' "$1" | tr -d '[:space:]')"
+    case "${c}" in okyg1.?*) ;; *) return 1 ;; esac
+    b="${c#okyg1.}"
+    case "${b}" in *[!A-Za-z0-9_-]*) return 1 ;; esac
+    b="$(printf '%s' "${b}" | tr '_-' '/+')"
+    case $(( ${#b} % 4 )) in 1) return 1 ;; 2) b="${b}==" ;; 3) b="${b}=" ;; esac
+    json="$(printf '%s' "${b}" | base64 -d 2>/dev/null)" || return 1
+    case "${json}" in *\\*) return 1 ;; esac
+    JC_CORE="$(printf '%s\n' "${json}" | sed -n 's/.*"core":"\([^"]*\)".*/\1/p')"
+    JC_HOST="$(printf '%s\n' "${json}" | sed -n 's/.*"host":"\([^"]*\)".*/\1/p')"
+    JC_TOKEN="$(printf '%s\n' "${json}" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+    [ -n "${JC_CORE}" ] && [ -n "${JC_TOKEN}" ]
+}
+gate_as_root() {  # 0 = go on here (root, or already re-run under sudo: never loop); 1 = re-run under sudo
+    [ "$(id -u)" = 0 ] || [ "${OKYOUIN_GATE_SUDOED:-}" = 1 ] && return 0
+    command -v sudo >/dev/null 2>&1 || die "./okyouin gate needs root (it writes the gate's files and drives Docker), and sudo is not
+   installed. Run it as root. Nothing was changed."
+    return 1
+}
+if [ "${CMD}" = gate ]; then
+    shift
+    GATE_SH="${HERE}/gate/oky-gate-install.sh"
+    [ -f "${GATE_SH}" ] || die "gate/oky-gate-install.sh is missing beside this wrapper — re-extract the complete bundle. Nothing was changed."
+    GATE_USAGE="Usage:  ./okyouin gate install <join code> [installer options]   (the core shows the command:
+          Settings -> Oky-Gate -> Add, or a gate -> Connect -> Issue new token)
+        ./okyouin gate status | tls … | diagnose … | --reset-trust
+        Every option:  ./okyouin gate install --help"
+    sub="${1:-}"
+    case "${sub}" in
+        ""|-h|--help|help) printf '%s\n' "${GATE_USAGE}"; exit 0 ;;
+        status|tls|diagnose|--reset-trust)
+            gate_as_root || exec sudo -- env OKYOUIN_CALLER_PWD="${OKYOUIN_CALLER_PWD}" OKYOUIN_GATE_SUDOED=1 bash "${HERE}/okyouin" gate "$@"
+            export OKY_GATE_CMD="./okyouin gate"
+            exec bash "${GATE_SH}" "$@" ;;
+        install) shift ;;
+        *) printf '%s\n' "${c_red}✗ unknown gate command: ${sub}${c_reset}" "${GATE_USAGE}" >&2; exit 2 ;;
+    esac
+    code=""; rest=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) exec bash "${GATE_SH}" --help ;;
+            okyg1.*)       code="$1"; shift ;;
+            --join-code)   [ $# -ge 2 ] || die "--join-code needs a value.
+${GATE_USAGE}"; code="$2"; shift 2 ;;
+            --join-code=*) code="${1#--join-code=}"; shift ;;
+            --token-file|--token-file=*|--token|--token=*|--join-token|--join-token=*)
+                die "the join code carries the token: ./okyouin gate install <join code>. Nothing was changed.
+   The long form with --token-file is the installer's own:  sudo ./gate/oky-gate-install.sh --help" ;;
+            --tls-cert|--tls-key|--tls-chain|--cert|--key|--chain|--https-port|--core-trust|--core-ca|--images|--core|--public-host)
+                rest+=("$1"); shift; [ $# -eq 0 ] || { rest+=("$1"); shift; } ;;
+            *) rest+=("$1"); shift ;;
+        esac
+    done
+    if [ -z "${code}" ]; then
+        if [ -t 0 ]; then
+            printf '%s' "Paste the join code from the console (input hidden): " >&2
+            IFS= read -rs code || code=""
+            printf '\n' >&2
+        elif [ "${OKYOUIN_GATE_SUDOED:-}" = 1 ]; then
+            IFS= read -r code || true   # the sudo re-run below: the code comes on stdin
+        fi
+    fi
+    [ -n "${code}" ] || die "no join code. Nothing was changed.
+${GATE_USAGE}
+   Without a terminal give the code as the argument."
+    decode_join_code "${code}" || die "that is not a join code (okyg1.… as the core shows it). Copy the whole command again
+   from the core (Settings -> Oky-Gate -> Add, or a gate -> Connect -> Issue new token). Nothing was changed."
+    if ! gate_as_root; then
+        exec sudo -- env OKYOUIN_CALLER_PWD="${OKYOUIN_CALLER_PWD}" OKYOUIN_GATE_SUDOED=1 \
+            bash "${HERE}/okyouin" gate install ${rest[@]+"${rest[@]}"} <<<"${code}"
+    fi
+    gate_args=(--core "${JC_CORE}")
+    [ -z "${JC_HOST}" ] || gate_args+=(--public-host "${JC_HOST}")
+    unset OKYOUIN_GATE_SUDOED
+    export OKY_GATE_CMD="./okyouin gate"
+    exec bash "${GATE_SH}" "${gate_args[@]}" --token-file - ${rest[@]+"${rest[@]}"} <<<"${JC_TOKEN}"
+fi
+# A container compose left under its temporary recreate name (`<12 hex>_okyouin-db`) is renamed
+# back before any command addresses it — every `docker exec okyouin-db` in this bundle and in the
+# docs depends on the real name, and so does the next recreate of that service (taranac
+# b2c55e570). Not for diagnose (it changes nothing, and reports the leftover) or version; update
+# heals itself first in okyouin-update.sh (taranac 47cdd8965). See lib/container-names.sh.
+case "${CMD}" in
+    diagnose|version|update) ;;
+    *) if [ -f "${HERE}/lib/container-names.sh" ]; then
+           # shellcheck source=lib/container-names.sh
+           . "${HERE}/lib/container-names.sh"
+           heal_container_names
+       fi ;;
+esac
+# ── cluster renew-cert / rotate-ca — the cluster commands that belong on EVERY member (HA-18) ──
+# Port of taranac's wrapper block. Each ring member renews its own etcd client-TLS certificate
+# with the CA key on its own disk, in the etcd-agent container — a database node and the witness
+# alike — and a CA rotation is driven from any member through those same agents. So both are
+# dispatched before anything else here (the witness has no api), and into that container rather
+# than the api: the console and the loop must be one implementation sharing one lock.
+if [ "${CMD}" = cluster ] && { [ "${2:-}" = renew-cert ] || [ "${2:-}" = rotate-ca ]; }; then
+    agent_cmd="$2"
+    shift 2
+    if ! docker inspect -f '{{.State.Running}}' okyouin-etcd-agent 2>/dev/null | grep -qx true; then
+        if [ "${agent_cmd}" = rotate-ca ]; then
+            what="drives the CA rotation from this member"
+        else
+            what="renews this member's etcd certificate"
+        fi
+        cat >&2 <<NOAGENT
+✗ The etcd agent (okyouin-etcd-agent) is not running on this host, and it is what
+  ${what}. Nothing was changed.
+
+  It ships with every OkYouIn release that runs a cluster (B-092 HA-18). If this host was set
+  up from an older bundle, update it:
+      ./okyouin update --from <bundle>
+  Otherwise start it and look at why it stopped:
+      ./okyouin up -d --no-deps etcd-agent
+      ./okyouin logs etcd-agent
+NOAGENT
+        exit 1
+    fi
+    # -i always (rotate-ca asks [y/N] on stdin); -t only when both ends are a terminal,
+    # or the console redraws its table into a pipe.
+    tty_flag=()
+    [ -t 0 ] && [ -t 1 ] && tty_flag=(-t)
+    exec docker exec -i ${tty_flag[@]+"${tty_flag[@]}"} okyouin-etcd-agent etcd-agent "${agent_cmd}" "$@"
+fi
+# `cluster`: two families (taranac's split). BUILDING the cluster is host-side — it rewrites this
+# host's .env and config/ and drives ha-convert / the broker: cluster-wizard.sh (HA-15a). Everything
+# else is the api's cluster CLI (status, switchover, decommission…). The wizard calls the api's verbs
+# itself; none of them is in this list, so it cannot recurse into itself.
+if [ "${CMD}" = cluster ]; then
+    case "${2:-}" in
+        ""|-h|--help|help)
+            cat <<'CLUSTERHELP'
+OkYouIn HA cluster.
+
+  Building the cluster — host-side (cluster-wizard.sh), on the node you convert first:
+    init --cluster NAME --address A --witness W --node N
+                                  declare the cluster and prepare the conversion (NAME: default
+                                  okyouin, the same on every node; see ./okyouin cluster init --help)
+    add-witness --address W       bring the witness up and convert this node (REQUIRED before nodes)
+    add-node    --address N       add a database node (one per run; also one init did not declare)
+    sync                          bring THIS node up to date with the cluster (run where the preflight says)
+    add-node --address N --reinstall   replace a member (dead, rebuilt): evict it and add it again
+    remove-node --node NAME|ADDR  take a database node out (on a node that stays; refuses the leader)
+    detach                        on the removed node: keep it as an independent standalone server
+    remove-witness [--forget W]   take the witness out (3+ database nodes); then ./witness-join.sh --leave there
+    reinit MEMBER --confirm WIPE-REPLICA
+                                  rebuild one member's database copy from the leader (a replica that
+                                  cannot catch up: diagnose --ha [WAL-REMOVED]); on any database node.
+                                  A member streaming through an invalidated slot: only the slot is dropped
+
+  The etcd certificates — on ANY member, the witness included (its etcd-agent container):
+    renew-cert [--all]            renew THIS member's etcd certificate now (--all: every member
+                                  renews its own; the agent does it by itself 45 days ahead)
+    rotate-ca [--yes] [--timeout N]
+                                  replace the cluster's etcd CA on every member, one at a time,
+                                  nothing restarts (--timeout: seconds per member and step, 90)
+    replicator-role               on the leader: (re)create the replication login from .env
+    manifest-publish [FILE|-]     store config/cluster.yml as the cluster's copy (in etcd)
+    manifest-fetch                print the cluster's copy (exit 5 when none was published)
+
+  Operating it — the api's cluster CLI (./okyouin cluster <command> --help for its options):
+    status                        nodes, roles, replication lag, public URLs (on a node with no
+                                  primary: what it sees itself and the next step)
+    queue                         what this node buffered for the primary while it had none
+    switchover [--to NAME]        planned handover of the primary [--force --confirm FAILOVER]
+    connectivity                  every node's proven login to every other node's database
+    wal-retention [--apply]       enough WAL kept for a former primary's rewind? --apply raises it
+    max-connections [--apply]     max_connections high enough? --apply raises it (prints the restarts)
+    public-url --node N --url U   a node's own public address
+    decommission --name N         soft-delete a roster row only (remove-node does it, and the ring first)
+    join-token · revoke · register · join-config   the join channel's parts, by hand
+
+  The order is enforced by the mechanism:
+    ./okyouin cluster init …  →  ./okyouin cluster add-witness --address <w>  →  ./okyouin cluster add-node --address <n>
+  Every wizard verb: ./okyouin cluster init --help. Runbook: HA.md (and INSTALL.md §13), beside this wrapper.
+CLUSTERHELP
+            exit 0 ;;
+        init|add-witness|add-node|sync|remove-witness|reinit|replicator-role|manifest-publish|manifest-fetch)
+            [ -f "${HERE}/lib/cluster-wizard.sh" ] || die "cluster-wizard.sh is missing from this bundle directory. Nothing was changed.
+   Unpack this release's bundle over the directory again, then retry."
+            shift; exec bash "${HERE}/lib/cluster-wizard.sh" "$@" ;;
+        remove-node|detach)
+            [ -f "${HERE}/lib/cluster-remove.sh" ] || die "cluster-remove.sh is missing from this bundle directory. Nothing was changed.
+   Unpack this release's bundle over the directory again, then retry."
+            case "$2" in
+                remove-node) shift 2; exec bash "${HERE}/lib/cluster-remove.sh" "$@" ;;
+                detach)      shift 2; exec bash "${HERE}/lib/cluster-remove.sh" --detach "$@" ;;
+            esac ;;
+    esac
+fi
+# The files this host runs on. restore starts the api again; uninstall only stops.
+case "${CMD}" in
+    restore)   [ -f "${ENV_FILE}" ] && set_compose up ;;
+    uninstall) [ -f "${ENV_FILE}" ] && set_compose down ;;
+    unlock|reset-mfa|installation-id|license-clock-reset|reset-password|create-admin|backup|cluster|seal-etcd-ca) [ -f "${ENV_FILE}" ] && set_compose exec ;;
+    diagnose|version|update) ;;
+    status)    [ -f "${ENV_FILE}" ] && set_compose ps ;;
+    *)         [ -f "${ENV_FILE}" ] && set_compose "${CMD}" ;;
+esac
+case "${CMD}" in
+    unlock)          shift; api_cli unlock_user "$@" ;;
+    reset-mfa)       shift; api_cli reset_mfa "$@" ;;
+    installation-id) shift; api_cli show_installation_id "$@" ;;
+    license-clock-reset) shift; api_cli license_clock_reset "$@" ;;
+    # The cluster tool of the api (backend/app/scripts/cluster.py, prog "okyouin cluster").
+    cluster)         shift; api_cli cluster "$@" ;;
+    reset-password)  shift; api_cli_password reset_password "$@" ;;
+    create-admin)    shift; api_cli_password create_admin "$@" ;;
+    backup)          shift; cmd_backup "$@" ;;
+    restore)         shift; cmd_restore "$@" ;;
+    seal-etcd-ca)    shift; cmd_seal_etcd_ca "$@" ;;
+    uninstall)     shift; cmd_uninstall "$@" ;;
+    status)          shift; cmd_status "$@" ;;
+    diagnose)
+        # Host-side like restore (taranac): it reads the host and the containers from the
+        # outside. No .env needed: a broken install is exactly when it is run.
+        [ -f "${HERE}/lib/diagnose.sh" ] || die "diagnose.sh is missing beside this wrapper — re-extract the complete bundle."
+        shift
+        exec bash "${HERE}/lib/diagnose.sh" "$@" ;;
+    version|update)
+        [ -f "${HERE}/okyouin-update.sh" ] || die "okyouin-update.sh is missing beside this wrapper — re-extract the complete bundle."
+        exec bash "${HERE}/okyouin-update.sh" "$@" ;;
+esac
+
+need_env
+
+# `down -v` deletes the named volumes: the database, the backups and the TLS certificate. On a
+# single node that is a factory wipe, so it is said in words (taranac: --confirm=DELETE-ALL-DATA).
+cmd_args_have() {  # <ERE> <args…>
+    local re="$1" a; shift
+    for a in "$@"; do printf '%s' "${a}" | grep -Eqx -- "${re}" && return 0; done
+    return 1
+}
+if [ "${CMD}" = down ] && cmd_args_have '(-v|--volumes|--volumes=true)' "$@" && [ "${HOST_STATE}" = ha ]; then
+    # Under HA there is no situation it is the right command for (taranac №11).
+    cat >&2 <<'DOWNVHA'
+✗ Refusing 'down -v' on a cluster node. Nothing was stopped.
+
+  -v deletes this node's volumes: its database, its etcd data and its backups. On a cluster
+  with one database node that is ALL of the data; on any cluster it takes a voting member's
+  state away without telling the ring.
+
+  What you probably want instead:
+      ./okyouin down                    stop this node, keep its data
+      ./okyouin cluster remove-node --node <name>   take a node out (on a database node that stays),
+                                        then on that node:  ./okyouin uninstall
+      ./ha-deconvert.sh                 go back to one standalone server (the last database node)
+DOWNVHA
+    exit 1
+fi
+if [ "${CMD}" = down ] && cmd_args_have '(-v|--volumes|--volumes=true)' "$@"; then
+    if [ "${HOST_STATE}" = witness ] && ! cmd_args_have '--confirm=DELETE-ALL-DATA' "$@" && [ "${OKYOUIN_CONFIRM:-}" != DELETE-ALL-DATA ]; then
+        cat >&2 <<'DOWNVW'
+✗ 'down -v' deletes this witness's etcd data: its vote in the cluster's ring. Nothing was stopped.
+  Right when the cluster is gone (ha-deconvert.sh ran on its last node) or the witness is replaced.
+
+  To stop it and keep its data:          ./okyouin down
+  To really remove it, say so in words:  ./okyouin down -v --confirm=DELETE-ALL-DATA
+DOWNVW
+        exit 1
+    fi
+    if ! cmd_args_have '--confirm=DELETE-ALL-DATA' "$@" && [ "${OKYOUIN_CONFIRM:-}" != DELETE-ALL-DATA ]; then
+        cat >&2 <<'DOWNV'
+✗ 'down -v' deletes this installation's data: the database, the backups and the TLS
+  certificate (the master key in secrets/ stays). Nothing was stopped.
+
+  To stop the stack and keep the data:   ./okyouin down
+  To really wipe it, say so in words:    ./okyouin down -v --confirm=DELETE-ALL-DATA
+DOWNV
+        exit 1
+    fi
+fi
+# The confirmation word is the wrapper's, not compose's.
+if [ "${CMD}" = down ]; then
+    _args=(); for _a in "$@"; do [ "${_a}" = "--confirm=DELETE-ALL-DATA" ] || _args+=("${_a}"); done
+    set -- "${_args[@]}"
+fi
+
+# `logs <svc>` for a service with no container: compose prints nothing and exits 0 — the same
+# as a container that logged nothing. Said instead (taranac).
+if [ "${CMD}" = logs ]; then
+    _svcs=(); _skip=""
+    for _a in "${@:2}"; do
+        if [ -n "${_skip}" ]; then _skip=""; continue; fi
+        case "${_a}" in
+            --tail|-n|--since|--until|--index) _skip=1 ;;
+            -*) ;;
+            *) _svcs+=("${_a}") ;;
+        esac
+    done
+    if [ "${#_svcs[@]}" -gt 0 ] && _have="$("${COMPOSE[@]}" ps -a --services 2>/dev/null)"; then
+        _have="$(printf '%s\n' "${_have}" | sed '/^$/d' | sort -u)"
+        for _s in "${_svcs[@]}"; do
+            printf '%s\n' "${_have}" | grep -qxF -- "${_s}" && continue
+            echo "no ${_s} container on this host." >&2
+            if [ -n "${_have}" ]; then
+                echo "  The containers of this stack here: $(printf '%s\n' "${_have}" | paste -sd' ' -)" >&2
+            else
+                echo "  This stack has no container on this host. Start it:  ./okyouin up -d" >&2
+            fi
+            exit 1
+        done
+    fi
+fi
+
+# A container left OFF one of its networks. A bare `docker compose -f docker-compose.yml …` on a
+# converted node (the HA overlay's network plan missing from that file set) makes Compose try to
+# recreate okyouin_default: it stops the containers, fails on "active endpoints" and leaves them
+# without that network (okyouin-db with none, the api with only `edge`), and a plain `up -d` does
+# not reattach them (HA-06, seen live; HA-07 live: the api then cannot resolve `postgres`). `up`
+# repairs it by recreating exactly those containers on this host's files, before the operator's
+# own up; start/restart cannot, so they say how. The networks a service must be on come from
+# `compose config` of this host's files; without python3 only "no network at all" is detected.
+repair_detached() {
+    local c have svc want="" missing n
+    want="$("${COMPOSE[@]}" config --format json 2>/dev/null | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+names = {k: (v or {}).get("name", k) for k, v in (c.get("networks") or {}).items()}
+for svc, s in (c.get("services") or {}).items():
+    nets = s.get("networks") or {"default": None}
+    print(svc, " ".join(names.get(k, k) for k in nets))' 2>/dev/null || true)"
+    for c in $(docker ps -a --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Names}}' 2>/dev/null); do
+        svc="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "${c}" 2>/dev/null || true)"
+        [ -n "${svc}" ] || continue
+        have=" $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "${c}" 2>/dev/null || true) "
+        missing=""
+        if [ -z "${have// /}" ]; then
+            missing="every network"
+        else
+            for n in $(printf '%s\n' "${want}" | awk -v s="${svc}" '$1 == s { $1 = ""; print }'); do
+                case "${have}" in *" ${n} "*) ;; *) missing="${missing}${missing:+, }${n}" ;; esac
+            done
+        fi
+        [ -n "${missing}" ] || continue
+        if [ "${CMD}" = up ]; then
+            warn "${c} is not attached to ${missing} (a compose command without this node's HA overlay left it so) — recreating it on this host's files."
+            "${COMPOSE[@]}" up -d --force-recreate --no-deps "${svc}" >&2 \
+                || die "${c} could not be recreated (Docker's words above). Fix the cause, then:  ./okyouin up -d --force-recreate --no-deps ${svc}"
+        else
+            warn "${c} is not attached to ${missing} (a compose command without this node's HA overlay left it so); '${CMD}' cannot fix that. Run:
+     ./okyouin up -d --force-recreate --no-deps ${svc}"
+        fi
+    done
+    return 0
+}
+case "${HOST_STATE}:${CMD}" in
+    ha:up|ha:start|ha:restart|converting:up|converting:start|converting:restart) repair_detached ;;
+esac
+# An HA node's backups carry the etcd CA only while its sealed copy is current (D13): sealed
+# here when due, so an existing cluster gets there by its next up / start / restart.
+case "${HOST_STATE}:${CMD}" in
+    ha:up|ha:start|ha:restart) seal_if_due; pg_allow_if_due ;;
+esac
+# A pending update finisher (B-092 HA-17: an HA update waiting for the leader's schema) runs the
+# last `up -d` when this node's api turns healthy — after a `down` that would start the stack
+# again behind the operator's back. Stopping the stack ends it; the next `./okyouin update` on
+# this node starts it again if the update still needs it (taranac).
+case "${CMD}" in
+    down|stop|kill)
+        if docker inspect okyouin-update-finisher >/dev/null 2>&1; then
+            docker rm -f okyouin-update-finisher >/dev/null 2>&1 || true
+            echo "! Removed the pending update finisher (okyouin-update-finisher): it would have started the stack" >&2
+            echo "  again once the api was healthy. To finish that update later:  ./okyouin update --version <its version>" >&2
+        fi ;;
+esac
+
+exec "${COMPOSE[@]}" "$@"

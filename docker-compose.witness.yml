@@ -1,0 +1,121 @@
+# =============================================================================
+# OkYouIn — HA WITNESS (B-092). Port of taranac deploy/dist/docker-compose.witness.yml
+# (develop 522f14470).
+#
+# A 2-node cluster cannot fail over safely on its own: a partition splits the two DB
+# nodes 1:1, neither has a majority, and neither may become the primary (split brain).
+# The tiebreaker is a 3rd etcd VOTING member: it runs NO Postgres and no OkYouIn, only
+# etcd, and it MUST live in a separate failure domain (a 3rd host or VM, ideally another
+# rack or site). Co-located with a DB node it is useless: losing that host loses a DB node
+# and the tiebreaker at once.
+#
+# Run on the witness host only, from the unpacked release bundle:
+#   cp .env.witness.example .env      # witness-join.sh (HA-07) writes it for you
+#   docker compose --project-directory . --env-file .env -f docker-compose.witness.yml up -d
+#
+# ⚠ SECURITY: peer auto-TLS + one-way client TLS are the default, and the witness MUST
+# match the DB nodes exactly (an http witness cannot join an https ring). It needs this
+# witness's own etcd leaf (SAN = its NODE_ADDRESS) and ca.crt in ./config/etcd-tls,
+# issued from the cluster's CA (ha-etcd-ca.sh). Firewall 2379/2380 to the cluster's
+# private interconnect regardless: TLS is not a substitute for the firewall.
+# The etcd settings are the DB nodes' (docker-compose.ha.yml says why each is there);
+# test_ha_overlay.sh asserts the two stay the same. Beside etcd runs the etcd-agent (HA-18):
+# it renews this witness's etcd leaf and takes part in `./okyouin cluster rotate-ca`.
+# =============================================================================
+name: okyouin-witness
+
+services:
+  etcd:
+    container_name: okyouin-witness-etcd
+    # The upstream etcd under OkYouIn's own name, as on a database node (docker-compose.ha.yml).
+    image: ${OKYOUIN_ETCD_IMAGE:-${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-etcd:v3.5.17}
+    environment:
+      ETCD_NAME: ${ETCD_NAME:-witness}
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_PEER_URLS: ${ETCD_PEER_SCHEME:-https}://0.0.0.0:2380
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: ${ETCD_PEER_SCHEME:-https}://${NODE_ADDRESS:?NODE_ADDRESS is not set in .env — this witness host's address that the DB nodes reach. See .env.witness.example}:2380
+      ETCD_PEER_AUTO_TLS: "${ETCD_PEER_AUTO_TLS:-true}"
+      ETCD_LISTEN_CLIENT_URLS: ${ETCD_CLIENT_SCHEME:-https}://0.0.0.0:2379
+      ETCD_ADVERTISE_CLIENT_URLS: ${ETCD_CLIENT_SCHEME:-https}://${NODE_ADDRESS}:2379
+      ETCD_CERT_FILE: ${ETCD_SERVER_CERT_FILE-/etc/etcd/tls/etcd-server.crt}
+      ETCD_KEY_FILE: ${ETCD_SERVER_KEY_FILE-/etc/etcd/tls/etcd-server.key}
+      ETCD_CLIENT_CERT_AUTH: "${ETCD_CLIENT_CERT_AUTH:-false}"
+      ETCD_INITIAL_CLUSTER: ${ETCD_INITIAL_CLUSTER:?ETCD_INITIAL_CLUSTER is not set in .env — the SAME member list the DB nodes carry, this witness included. See .env.witness.example}
+      ETCD_INITIAL_CLUSTER_STATE: ${ETCD_INITIAL_CLUSTER_STATE:-new}
+      # The ring's identity: the SAME value as on the DB nodes. A witness holding another
+      # token bootstraps a ring of its own and never joins the cluster's.
+      ETCD_INITIAL_CLUSTER_TOKEN: ${OKYOUIN_CLUSTER_ID:?OKYOUIN_CLUSTER_ID is not set in .env — the cluster's identity, copied from a DB node's .env (witness-join.sh does it). See .env.witness.example}
+      # A ring where only some members compact still grows: the witness compacts too.
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCDCTL_ENDPOINTS: ${ETCD_CLIENT_SCHEME:-https}://127.0.0.1:2379
+      ETCDCTL_CACERT: ${ETCD_CLIENT_CACERT-/etc/etcd/tls/ca.crt}
+    ports:
+      - "2379:2379"
+      - "2380:2380"
+    volumes:
+      - etcd_data:/etcd-data
+      - ./config/etcd-tls:/etc/etcd/tls:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "${OKYOUIN_LOG_MAX_SIZE:-100m}"
+        max-file: "${OKYOUIN_LOG_MAX_FILE:-10}"
+
+  # ── etcd-agent — keeps this witness's etcd client-TLS leaf from expiring (HA-18) ──
+  # The same agent as on every database node (docker-compose.ha.yml says what it does and
+  # what it is deliberately not given). It renews locally, so it needs the cluster CA key
+  # on this disk: witness-join.sh puts it in config/etcd-ca at the join; a witness without
+  # it asks the ring, and a database node's agent sends it encrypted to this witness's own
+  # leaf, accepted only if it belongs to the CA this witness already trusts. 0600 under the
+  # owner of config/: a witness has no api and no backup to share it with.
+  # The image follows OKYOUIN_VERSION (the update rewrites it) under OKYOUIN_IMAGE_PREFIX,
+  # as the witness's etcd does (taranac uses a separate ETCD_AGENT_IMAGE_PREFIX here).
+  etcd-agent:
+    container_name: okyouin-etcd-agent
+    image: ${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-etcd-agent:${OKYOUIN_VERSION:?OKYOUIN_VERSION is not set in .env — the release this witness runs (witness-join.sh writes it). See .env.witness.example}
+    network_mode: host
+    environment:
+      ETCD_NAME: ${ETCD_NAME:-witness}
+      ETCD_CLIENT_SCHEME: ${ETCD_CLIENT_SCHEME:-https}
+      OKYOUIN_VERSION: ${OKYOUIN_VERSION}
+      ETCD_AGENT_KIND: witness
+    volumes:
+      - ./config/etcd-ca:/cfg/etcd-ca
+      - ./config/etcd-tls:/cfg/etcd-tls
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      etcd:
+        condition: service_started
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+
+volumes:
+  etcd_data: {}
+
+networks:
+  # Pinned so Docker never takes a range a LAN uses (its default pool hands out a whole
+  # 172.x /16). The DB nodes' plan, IPv4 only: the arbiter's etcd is reached at the host's
+  # address and needs no more. A witness never runs the product's stack, so the two never
+  # meet on one host.
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${EDGE_NET_PREFIX:-10.254.90}.32/27
+          ip_range: ${EDGE_NET_PREFIX:-10.254.90}.48/28
+          gateway: ${EDGE_NET_PREFIX:-10.254.90}.33

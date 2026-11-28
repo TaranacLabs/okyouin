@@ -1,0 +1,55 @@
+# =============================================================================
+# OkYouIn — the update finisher (HA DB nodes only; B-092 HA-17, port of taranac's).
+# Started by `./okyouin update`, never by hand; it removes itself when its work is done.
+#
+# WHY A CONTAINER
+#   On an HA DB node an update recreates the whole stack on the new images, starts the
+#   api, and then has to wait: the api is healthy only once the schema matches its code,
+#   and on a replica that happens when the LEADER is updated — on another machine, by the
+#   operator's next step. What depends on the api (web, stun) is held in Created until
+#   then by `depends_on: service_healthy`, so new daemons never serve against an old
+#   schema. A Created container is never started by its restart policy, only by compose.
+#   So something with compose stays behind, waits for the api, and starts the rest.
+#
+#   A process on the host would die with the operator's session or a reboot. This
+#   container does not: `restart: unless-stopped` brings it back after a reboot, and it
+#   is independent of any login. It removes itself when done. The price is the Docker
+#   socket — root-equivalent on this host, the same power the updater that starts it
+#   already has (taranac: an owner-approved trade).
+#
+# WHAT IT RUNS
+#   lib/update-finisher.sh from this bundle — POSIX sh (the docker:*-cli image has no bash).
+#   It waits for okyouin-api to be healthy (every 15 s, ceiling 24 h), starts exactly the
+#   services that are not running (base compose + HA overlay, `up -d --no-recreate
+#   --no-deps <those>` — never etcd, postgres or api), records state=updated for this
+#   node in etcd and removes its own container. At the ceiling it records state=failed
+#   with the reason, which the next `./okyouin update` anywhere in the cluster shows.
+#
+# The bundle directory is mounted at the SAME path it has on the host, so the relative
+# paths of the product's compose files resolve to the host paths the daemon needs. The
+# image is the upstream docker:27.5.1-cli under OkYouIn's own name (N1, like etcd); it
+# travels in the release's image archive (deploy/build-release.sh).
+# =============================================================================
+name: okyouin-update-finisher
+
+services:
+  finisher:
+    container_name: okyouin-update-finisher
+    image: ${OKYOUIN_FINISHER_IMAGE:-${OKYOUIN_IMAGE_PREFIX:-ghcr.io/taranaclabs/okyouin}-docker:27.5.1-cli}
+    restart: unless-stopped
+    working_dir: ${FINISHER_DIR:?the updater sets FINISHER_DIR}
+    entrypoint: ["sh", "${FINISHER_DIR}/lib/update-finisher.sh"]
+    command: ["${FINISHER_DIR}", "${FINISHER_VERSION:?the updater sets FINISHER_VERSION}"]
+    environment:
+      FINISHER_KEY: ${FINISHER_KEY:?the updater sets FINISHER_KEY}
+      FINISHER_RECORD: ${FINISHER_RECORD:?the updater sets FINISHER_RECORD}
+      FINISHER_ETCD: ${FINISHER_ETCD:-okyouin-etcd}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${FINISHER_DIR}:${FINISHER_DIR}
+    network_mode: none
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"

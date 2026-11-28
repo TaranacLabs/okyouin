@@ -1,0 +1,19 @@
+# Written by install.sh on the installed host — never committed.
+.env
+.env.*
+!.env.example
+!.env.witness.example
+secrets/
+# HA (B-092): the etcd CA and this node's etcd certificates (ha-etcd-ca.sh).
+config/
+dry-run/
+.okyouin-update-*/
+.okyouin-update.lock
+diagnostics/
+.okyouin-install-incomplete
+# Oky-Gate (gate/oky-gate-install.sh) writes these beside its compose file on the gate host.
+gate/.env
+gate/join/
+gate/tls/
+gate/trust/
+gate/dry-run/
