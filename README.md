@@ -1,6 +1,6 @@
 # OkYouIn — deployment
 
-![tests](https://img.shields.io/badge/tests-11989%20passing-brightgreen) &nbsp;·&nbsp; [Testing &amp; quality →](TESTING.md)
+![tests](https://img.shields.io/badge/tests-12055%20passing-brightgreen) &nbsp;·&nbsp; [Testing &amp; quality →](TESTING.md)
 
 OkYouIn is a self-hosted authentication and multi-factor (MFA) server: one sign-in policy
 for everything your users log in to.
@@ -39,8 +39,9 @@ What was tested and on what: [TESTING.md](TESTING.md).
 
 ## Install
 
-Three ways to the same product. Each one ends at the console address and the first
-administrator's login.
+Each way ends at the console address and the first administrator's login. Today a release
+is installed from GitHub (1); the appliance images (2, 3) will be published with a later
+release.
 
 ### 1. From GitHub (any Linux host)
 
@@ -65,7 +66,7 @@ sudo bash bootstrap.sh
 This repository holds the same files as the bundle, so `git clone
 https://github.com/TaranacLabs/okyouin.git && cd okyouin` instead of step 1 works too.
 
-A **release candidate** is never "latest"; take it by its tag, e.g. for a future 1.1.0-rc1:
+A **pre-release** is never "latest"; take it by its version:
 `curl -fsSLO https://github.com/TaranacLabs/okyouin/releases/download/v<version>/okyouin-bundle-<version>.tar.gz`.
 
 `./okyouin install` (it runs `install.sh`) **generates every secret**, writes `.env`, pulls the images and starts the
@@ -74,11 +75,11 @@ is empty — change it in **Settings ▸ General**. Later releases are installed
 bundle over this one. Services run with `restart: unless-stopped`, so the stack comes back
 after a reboot.
 
-**No registry access (offline)?** Install from the release's image archive, which is
-distributed separately: `./okyouin install --images ../okyouin-images-<ver>.tar.zst` — see
+**No registry access (offline)?** Install from the release's image archive, attached to
+every GitHub release next to the bundle: `./okyouin install --images ../okyouin-images-<ver>.tar.zst` — see
 [INSTALL.md](INSTALL.md), section 2.
 
-### 2. Virtual appliance (OVA)
+### 2. Virtual appliance (OVA) — with a later release
 
 A VMware **OVA** with Ubuntu, Docker, this bundle and the container images already inside.
 Import it, power it on, and a wizard on the console asks for hostname, network, timezone,
@@ -86,14 +87,15 @@ time servers and a new login password, then installs OkYouIn **offline** — no 
 install, no registry access, none of the steps above. Lab-tested on VMware ESXi 6.7 (BIOS
 firmware).
 
-### 3. Offline installer (ISO)
+### 3. Offline installer (ISO) — with a later release
 
 A bootable ISO for a machine (physical or virtual) with **no internet at all**: it installs
 Ubuntu Server, prepares the same system the OVA ships, and runs the same wizard. Lab-tested
 on VMware ESXi 6.7 with BIOS and with UEFI + Secure Boot.
 
-The OVA and the ISO are too large for GitHub release assets: download them from the
-[OkYouIn website][appliance-downloads], each with its `SHA256SUMS`.
+The OVA and the ISO are not published yet: they will come with a later release, each with
+its `SHA256SUMS`. Until then, install from GitHub (1), online or offline from the image
+archive.
 
 > Back up `secrets/master_key` and `.env` off this host. Losing the master key makes every
 > stored secret undecryptable, and every backup archive unreadable (INSTALL.md, section 8).
@@ -114,8 +116,8 @@ configuration archive and a full database dump, the rollback point), swaps the b
 settings you may want to add), and restarts. Database migrations run automatically when the
 api starts. It refuses a downgrade. An update that stops half-way is finished by running
 `./okyouin update --version <new>` again (no new download); to go back, follow the
-`ROLLBACK.txt` it wrote. A release candidate,
-which a plain `update` never picks, is taken by its version (`./okyouin update --version <version>`, e.g. a future 1.1.0-rc1).
+`ROLLBACK.txt` it wrote. A pre-release,
+which a plain `update` never picks, is taken by its version (`./okyouin update --version <version>`).
 
 **Air-gapped / no internet?** Copy the new release's bundle (and its image archive) onto the
 host and:
@@ -205,5 +207,3 @@ OkYouIn is licensed under the **Elastic License 2.0** — see [LICENSE](LICENSE)
 for free, including for commercial and internal production use. You may **not** offer it to
 others as a hosted / managed service, circumvent its license-key functionality, or remove its
 notices. "OkYouIn" is a trademark of TaranacLabs.
-
-[appliance-downloads]: https://okyouin.pro/download/

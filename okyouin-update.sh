@@ -119,7 +119,7 @@ compose_in() {  # <bundle dir whose compose files to use> <args…> — always t
 }
 
 # ── Which of two versions is newer (taranac version_cmp, verbatim semantics) ─────
-# Semantic-version order, pre-releases included: 1.3.1 < 1.3.2-rc1 < 1.3.2-rc2 < 1.3.2.
+# Semantic-version order, pre-releases included: X.Y.Z-pre1 < X.Y.Z-pre2 < X.Y.Z.
 # Prints -1, 0 or 1 (a < b, a = b, a > b); rc 2 when either is not a version.
 version_cmp() {  # <a> <b>
     local a="${1#v}" b="${2#v}" re='^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
@@ -225,7 +225,7 @@ cmd_version() {
 }
 
 # ── The newest published release (taranac fetch_latest_version / cmd_check) ────────────
-# GitHub's releases/latest names the newest STABLE release — never a pre-release (…-rcN), and
+# GitHub's releases/latest names the newest STABLE release — never a pre-release, and
 # 404 while there is none (or the repository is not public). Sets FETCH_TAG (the version, no
 # "v"); rc 2 = not reachable (FETCH_WHY says why), rc 3 = no stable release published. Globals,
 # not stdout: a $(…) would lose FETCH_WHY.
@@ -312,7 +312,7 @@ update_online() {  # <--version or ""> <bundle version here> <the update argumen
             0) ;;
             3) die "No stable OkYouIn release is published at ${RELEASE_PAGE} yet. Nothing was changed.
    Why: 'latest' names stable releases only (or the repository is not public); a pre-release
-   (…-rcN) is installed by name.
+   is installed by its version.
    How:  ./okyouin update --version <version>   (the versions are listed at ${RELEASE_PAGE})" ;;
             *) die "Could not reach GitHub to find the latest release (${FETCH_WHY}). Nothing was changed.
    Why: this host has no internet access, a firewall or proxy blocks https://api.github.com and
@@ -405,7 +405,7 @@ report_new_env_keys() {  # <new .env.example> <env file> [<previous .env.example
 # of the installed bundle that the new one no longer ships. Only the bundle's OWN files count:
 # the names in the installed release's lib/BUNDLE-FILES (its root file list, written by the
 # build), and — for a release from before that list — a root entry the new bundle keeps in lib/
-# instead (the flat layout of 1.0.0-rc2 and older). Never an operator-owned path (.env, secrets/,
+# instead (the flat layout of the earliest bundles). Never an operator-owned path (.env, secrets/,
 # config/, backups, update directories) and never a name the new bundle has at its root.
 retired_bundle_entries() {  # <dest> <src>
     local dest="$1" src="$2" name candidates=""
@@ -1476,7 +1476,7 @@ cmd_apply() {  # <src bundle dir or ""> <target> <workdir to remove or ""> [--ye
         # shellcheck source=lib/env-secrets.sh
         . "${SELF_DIR}/lib/env-secrets.sh"
         reconcile_env_secrets "${env_file}"
-        # The dedicated host group of .env and secrets/master_key (rc4 R4-02): created when
+        # The dedicated host group of .env and secrets/master_key: created when
         # missing, its gid -> .env OKYOUIN_FILES_GID (the api's group_add, applied by the
         # restart below); files an older release gave gid 999 are moved to it.
         files_group_setup "${env_file}"

@@ -131,7 +131,7 @@ reconcile_env_secrets() {
 # never wider (the bundle directory is not 0700, unlike secrets/) — and the backups
 # go on without it (alert "Backup without the host's .env") until it is given the group.
 #
-# The files group (rc4 R4-02, owner decision): a DEDICATED host group, `okyouin`, never the
+# The files group (owner decision): a DEDICATED host group, `okyouin`, never the
 # raw gid 999 — on Ubuntu that is `systemd-journal`, an unrelated system group. Created
 # when missing (`groupadd -r`: the system picks a free gid; 999 is not assumed free),
 # reused when present. Its gid goes into .env as OKYOUIN_FILES_GID, and the api container

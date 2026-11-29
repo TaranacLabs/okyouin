@@ -231,7 +231,7 @@ ha_probe_listen_stop() { docker rm -f "$HA_PROBE_LISTENER" >/dev/null 2>&1 || tr
 # Two things dial this node's OWN LAN address from the Docker network: Patroni (and the
 # api) → ETCD_HOSTS, own NODE_ADDRESS:2379 among them, and Patroni → its own api_url
 # (NODE_ADDRESS:8008, during a switchover to this node). ONE rule cures both, so ONE line
-# says it (taranac 1.3.3-rc3: the rule for 2379 alone left switchovers refused).
+# says it (seen in the field: the rule for 2379 alone left switchovers refused).
 ha_probe_self_cure() {  # <this node's address> [docker subnet]
   local a="$1" s="${2:-}"
   [ -n "$s" ] || s="the ${HA_PROBE_STACK_NET} subnet (docker network inspect ${HA_PROBE_STACK_NET})"

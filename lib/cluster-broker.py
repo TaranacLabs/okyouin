@@ -270,7 +270,7 @@ def make_tls_identity(workdir: Path, address: str) -> tuple[Path, str]:
 
 
 def _version_key(version: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
-    """1.3.1 < 1.3.2-rc1 < 1.3.2-rc2 < 1.3.2 (a final release after its pre-releases)."""
+    """X.Y.Z-pre1 < X.Y.Z-pre2 < X.Y.Z (a final release after its pre-releases)."""
     base, _, pre = version.lstrip("v").partition("-")
     nums = tuple(int(p) if p.isdigit() else 0 for p in base.split("."))
     parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.]|(?<=\D)(?=\d)", pre) if p)

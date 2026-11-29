@@ -147,7 +147,7 @@ ha_files_gid() {
 
 # ha_sealed_ca_stale <bundle dir> → 0 when config/etcd-ca holds a CA and its sealed copy is
 # missing, older than ca.crt, ca.key or secrets/master_key, or not on the files group of
-# .env (an install moved to the dedicated group, rc4 R4-02); 1 when it is current or there
+# .env (an install moved to the dedicated group); 1 when it is current or there
 # is no CA here to seal.
 ha_sealed_ca_stale() {
     local d="$1" s="$1/${HA_SEALED_REL}"

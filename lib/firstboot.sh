@@ -186,7 +186,7 @@ text_rows() {  # $1 text  $2 text width → rows on stdout
 
 # A long text that must be read whole (previews, the completion, hand-off and failure screens).
 # whiptail --scrolltext gives the focus to the TEXT: Enter is swallowed there and only Tab,
-# Enter closes the box (rc5 R5-02, reproduced with whiptail 0.52.25 in a pty). A plain
+# Enter closes the box (reproduced with whiptail 0.52.25 in a pty). A plain
 # --msgbox keeps the focus on <Ok>, so Enter closes it, but it silently CUTS text taller than
 # the box (it shows height-6 rows). So the box is sized to the text and plain whenever the
 # terminal has the rows (a hypervisor console has ~50); only a shorter terminal scrolls, and
@@ -387,7 +387,7 @@ write_netplan_static() {
     local iface="$1" addr="$2" prefix="$3" gw="$4" dns="$5"
     local dns_list gw_block="" ns_block=""
     # xargs -r: an empty answer is no DNS at all, not one empty "- " entry (netplan refuses
-    # that, and the whole static address with it — seen on ESXi, rc1).
+    # that, and the whole static address with it — seen on ESXi).
     dns_list=$(printf '%s' "$dns" | tr ',' ' ' | xargs -r -n1 2>/dev/null \
                | sed 's/^/          - /' )
     if [ -n "$dns_list" ]; then
@@ -636,7 +636,7 @@ admin_port_suffix() {
 # cluster needs a pasted token and the cluster's address, and a witness needs files over
 # SCP — miserable on a hypervisor console, trivial over SSH (taranac's module hand-off).
 # Every line stays within 66 characters for /opt/okyouin: the 74-column box shows 70, and
-# a longer line wraps to column 0 (rc4: "witness" and "(witness-join.sh)" did).
+# a longer line wraps to column 0 ("witness" and "(witness-join.sh)" once did).
 show_shell_handoff() {
     local ip
     ip="$(admin_host)"
@@ -750,7 +750,7 @@ Forgot the admin password later? Over SSH or on this console:
 
 # The bundle must be WRITABLE BY THE INSTALL USER: install.sh runs as that user and writes
 # .env and secrets/ into it. It arrives in the golden image by rsync/scp as root, and -a
-# keeps the SOURCE's numeric owner — a uid this appliance may not have (taranac 1.2.3-rc2:
+# keeps the SOURCE's numeric owner — a uid this appliance may not have (seen in the field:
 # no .env written, not one container started, under a wizard that announced success).
 # Repair it rather than refuse — only on a FIRST install (no .env yet).
 ensure_bundle_writable() {
@@ -816,8 +816,8 @@ run_install() {
     # sudo's. OKYOUIN_CHGRP_IMAGE names the preloaded api image (as ha-join.sh does): install.sh
     # gives .env and secrets/master_key the files group / mode 640 through a one-off root container
     # of it BEFORE the stack's first start, so the first (scheduled) backup already carries
-    # .env (rc3 ISO: it lacked it and "Backup without the host's .env" fired on a new appliance).
-    # The files group itself (rc4 R4-02: OkYouIn's own host group, not the raw gid 999 =
+    # .env (an ISO install once lacked it and "Backup without the host's .env" fired on a new appliance).
+    # The files group itself (OkYouIn's own host group, not the raw gid 999 =
     # systemd-journal) needs root to create: THIS wizard creates it first, install.sh finds it.
     if [ -f "${BUNDLE_DIR}/lib/env-secrets.sh" ]; then
         # shellcheck source=SCRIPTDIR/env-secrets.sh

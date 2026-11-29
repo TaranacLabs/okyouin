@@ -1270,7 +1270,7 @@ fi
 # ETCD_HOSTS, own address included — and, on a database node, 8008 — Patroni → its
 # own api_url, which a switchover to this node checks (with 2379 admitted and 8008
 # dropped, `cluster switchover --to <this node>` was refused while this said [ok]:
-# 1.3.3-rc3, live). Its own database and etcd peer port are reached over the Docker
+# seen live). Its own database and etcd peer port are reached over the Docker
 # network itself, never through the host's LAN address — so a "drop" on them is no
 # fault, and once listed as one it became the Next step (run 3).
 member_ports() {  # <index> <host|docker>

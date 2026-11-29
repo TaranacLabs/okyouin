@@ -310,8 +310,8 @@ if ! am_i_primary; then
 fi
 
 # Must be the LAST database node — asked of the RING and the ROSTER, not of pg_stat_replication:
-# a replica that is merely stopped does not stream, yet it is a member (taranac 1.3.2-rc2:
-# such a shrink ended in two writable databases).
+# a replica that is merely stopped does not stream, yet it is a member (seen in the
+# field: such a shrink ended in two writable databases).
 self_name="$(getenv ETCD_NAME)"; [ -n "${self_name}" ] || self_name="$(getenv OKYOUIN_NODE_NAME)"
 self_addr="$(getenv NODE_ADDRESS)"
 witness_names=""

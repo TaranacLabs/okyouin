@@ -772,7 +772,7 @@ $(printf '%s\n' "${HA_REPL_ROLE_ERR}" | sed 's/^/    | /')
   # Patroni and the api dial ETCD_HOSTS — this node's own NODE_ADDRESS:2379 among them —
   # from okyouin_default, and Patroni its own NODE_ADDRESS:8008 during a switchover. A host
   # firewall admitting only the LAN drops that "hairpin" while every check from the host
-  # passes (taranac 1.3.2 / 1.3.3-rc3, field).
+  # passes (seen in the field).
   local ca="${TLS_DIR}/ca.crt" url host hport src subnet witness_addr="" findings="" line
   ha_probe_network
   subnet="$(ha_probe_docker_subnet)"

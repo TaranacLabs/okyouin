@@ -108,6 +108,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       DEMO_USERNAME: ${DEMO_USERNAME:-demo}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-demo}
+      DEMO_EMAIL: ${DEMO_EMAIL:-}
       # Swagger /docs, Redoc /redoc, /openapi.json (served through nginx); off unless .env says true.
       DOCS_ENABLED: ${DOCS_ENABLED:-false}
       LOG_FORMAT: json
@@ -146,7 +147,7 @@ services:
       HOST_ENV_PATH: /app/host/env
     secrets:
       - master_key
-    # The host group of .env and secrets/master_key (rc4 R4-02): a dedicated group, `okyouin`
+    # The host group of .env and secrets/master_key: a dedicated group, `okyouin`
     # (or `okyouin-files`), created by install.sh / the update; its gid is written to .env.
     # A supplementary group: the api stays uid/gid 999 inside. 999 = an install from before it.
     group_add:

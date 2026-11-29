@@ -774,7 +774,7 @@ chmod 700 "${HERE}/secrets" 2>/dev/null || true
 ( umask 077; printf '%s\n' "${MK}" > "${HERE}/secrets/master_key.join" ) && mv -f "${HERE}/secrets/master_key.join" "${HERE}/secrets/master_key"
 # shellcheck source=lib/env-secrets.sh
 . "${HERE}/lib/env-secrets.sh"
-# This node's own files group (node-local, never from the cluster: rc4 R4-02) — created when
+# This node's own files group (node-local, never from the cluster) — created when
 # missing where this run may (root / sudo), its gid -> .env OKYOUIN_FILES_GID (the api's group_add).
 files_group_setup "${ENV_FILE}"
 # Off a terminal too (a scripted join): the api image, loaded by now, gives .env and the key

@@ -120,7 +120,7 @@ done
 # START, never recreate — and never touch a voter. The updater already recreated every
 # container on ${V} (`up -d --no-start`) and started the api with its database and etcd;
 # what is left is to start what is still Created. This container's compose is not the
-# host's and computes other config hashes (taranac 1.3.2-rc1: a plain `up -d` recreated
+# host's and computes other config hashes (seen in the field: a plain `up -d` recreated
 # both replicas' etcd two seconds apart, quorum lost). So the call names exactly the
 # services that are not running, never etcd, postgres or api, with --no-recreate --no-deps.
 VOTERS=" etcd postgres api "

@@ -424,7 +424,7 @@ cv_lock_acquire() {  # <target> [op] → 0 = this run holds it; 1 = another memb
     [ -n "${lease}" ] || return 2
     req="$(mktemp)"
     # The trailing blank line closes the failure block; without it etcdctl 3.5 answers
-    # "Error: EOF" and the lock can never be taken (taranac rc2).
+    # "Error: EOF" and the lock can never be taken (seen in the field).
     printf 'create("%s") = "0"\n\nput --lease=%s %s "%s"\n\nget %s\n\n' \
         "${CV_LOCK_KEY}" "${lease}" "${CV_LOCK_KEY}" "${value}" "${CV_LOCK_KEY}" > "${req}"
     if ! CV_STDIN_FILE="${req}" cv_etcdctl txn; then

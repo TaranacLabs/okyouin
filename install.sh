@@ -748,7 +748,7 @@ fill_base_url
 
 # ── Summary ──────────────────────────────────────────────────────────
 # A host without a default route (an offline appliance) has no route to 1.1.1.1: `ip route get`
-# fails, and under set -e that ended a finished install with exit 2 (ESXi, rc1 OVA). The helper
+# fails, and under set -e that ended a finished install with exit 2 (seen on an ESXi appliance). The helper
 # (ha-compose.sh host_public_ipv4) falls back to the first global address of this host.
 ADDR="$(host_public_ipv4)" || ADDR=""
 ADDR="${ADDR:-<this host>}"

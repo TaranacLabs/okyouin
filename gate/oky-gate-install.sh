@@ -376,7 +376,7 @@ tls_trust_warning() {  # <cert> <chain or "">
     return 1
 }
 
-# The files group (rc4 R4-02): OkYouIn's own host group `okyouin` (`okyouin-files` where that is
+# The files group: OkYouIn's own host group `okyouin` (`okyouin-files` where that is
 # a login user's own group), created when missing, never the raw gid 999 (Ubuntu: systemd-journal).
 # Both containers get it as a supplementary group (OKY_GATE_FILES_GID, compose group_add).
 # status / tls use the gid the running containers were given (.env); a non-root install: id -g.
@@ -497,7 +497,7 @@ if [ "${MODE}" = status ]; then
             && docker inspect -f '{{.State.Status}}{{if .State.Health}} ({{.State.Health.Status}}){{end}}' "${id}" 2>/dev/null || echo 'not created')"
     done
     echo "TLS certificate (tls/cert.pem):"
-    # Never "(none)" for a file this user cannot see (rc4 R4-01): tls/ is 750, root and the files group.
+    # Never "(none)" for a file this user cannot see: tls/ is 750, root and the files group.
     if [ -d "${HERE}/tls" ] && { [ ! -r "${HERE}/tls" ] || [ ! -x "${HERE}/tls" ]; } \
        || { [ -e "${HERE}/tls/cert.pem" ] && [ ! -r "${HERE}/tls/cert.pem" ]; }; then
         echo "  (not readable by $(id -un): tls/ is $(stat -c '%a %U:%G' "${HERE}/tls" 2>/dev/null) — root and the gate's containers only)"
@@ -909,7 +909,7 @@ else
 fi
 [ -z "${CORE_CA}" ] || put_file "${OUT}/trust/ca.pem" 644 < "${CORE_CA}"
 # Everything the containers read on the files group — also what an earlier release gave gid 999
-# (a kept certificate, *.prev): a re-run of the install moves it (rc4 R4-02).
+# (a kept certificate, *.prev): a re-run of the install moves it.
 [ "${DRY_RUN}" = 1 ] || chgrp -R "${FILES_GID}" "${OUT}/tls" "${OUT}/join" "${OUT}/trust" 2>/dev/null || true
 ok "wrote $([ "${DRY_RUN}" = 1 ] && echo dry-run/).env, join/, tls/, trust/ (files group ${FILES_LABEL}: the containers read them; root and the containers only)"
 TOKEN=""

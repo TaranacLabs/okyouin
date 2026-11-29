@@ -8,11 +8,11 @@ two database nodes and a witness (section 13), and for an Oky-Gate, the MFA port
 bundle directory.
 
 > **Where releases come from.** Each release is published at
-> <https://github.com/TaranacLabs/okyouin/releases> (the bundle and `SHA256SUMS`), its images at
-> `ghcr.io/taranaclabs/okyouin-<service>:<version>`. A host without registry access installs from
-> the release's **image archive** instead (`--images`, section 2); the archive is larger than a
-> release page takes and is distributed separately, as are the virtual appliance (OVA) and the
-> offline installer ISO, which install this same bundle through a first-boot wizard (README.md).
+> <https://github.com/TaranacLabs/okyouin/releases> (the bundle, `SHA256SUMS` and the image
+> archives), its images at `ghcr.io/taranaclabs/okyouin-<service>:<version>`. A host without
+> registry access installs from the release's **image archive** instead (`--images`, section 2).
+> The virtual appliance (OVA) and the offline installer ISO, which install this same bundle
+> through a first-boot wizard (README.md), will be published with a later release.
 
 ---
 
@@ -47,8 +47,8 @@ curl -fsSLO https://github.com/TaranacLabs/okyouin/releases/latest/download/okyo
 tar xf okyouin-bundle.tar.gz && cd okyouin
 ```
 
-(`okyouin-bundle.tar.gz` is a byte-identical copy of `okyouin-bundle-<ver>.tar.gz`; a release
-candidate is never "latest": take it by its tag, `…/releases/download/v<ver>/okyouin-bundle-<ver>.tar.gz`.)
+(`okyouin-bundle.tar.gz` is a byte-identical copy of `okyouin-bundle-<ver>.tar.gz`; a
+pre-release is never "latest": take it by its version, `…/releases/download/v<ver>/okyouin-bundle-<ver>.tar.gz`.)
 
 For a host that cannot pull, a release is four files; copy them to the host together (e.g. into `/opt`):
 
@@ -333,7 +333,7 @@ installer says so with the command to fix it. When the group cannot be changed a
 mode 644 inside the 700 `secrets/` directory. Every run of `./install.sh` (also `--no-start`, and
 `--dry-run` reports the same verdict) tries again and says which it did.
 
-An installation from before the dedicated group (1.0.0-rc4 and older: `.env` and the key on gid
+An installation from before the dedicated group (`.env` and the key on gid
 999) is moved by `./okyouin update` (it creates the group, records `OKYOUIN_FILES_GID`, changes the
 files' group, and the restart gives the api the new group) or by re-running `./install.sh
 --no-start` then `./okyouin up -d`. `getent group okyouin okyouin-files` shows the group and its
@@ -350,14 +350,9 @@ A release is a new bundle plus its images. From the **installed** bundle directo
 ./okyouin version                       # what runs now, and the latest release on GitHub
 ./okyouin update --check                # the same report; changes nothing
 ./okyouin update                        # online: the latest stable release
-./okyouin update --version 1.0.0-rc2    # online: that release (pre-releases only this way)
+./okyouin update --version <version>    # online: that release (pre-releases only this way)
 ./okyouin update --from /opt/okyouin-bundle-<new>.tar.gz --images /opt/okyouin-images-<new>.tar.zst   # offline
 ```
-
-**From a release candidate to 1.0.0:** not possible. 1.0.0 squashed the release-candidate
-migrations into one baseline; an rc database at an older revision is refused at the api's start
-("a pre-1.0.0 release-candidate schema … Install 1.0.0 fresh"), and an rc backup is refused by
-`restore` (exit 3). Install 1.0.0 fresh and set it up again.
 
 **Online** (`update` without `--from`): the releases of
 [TaranacLabs/okyouin](https://github.com/TaranacLabs/okyouin/releases) are asked for the latest
@@ -407,8 +402,8 @@ the dump included, with the stack running (no `down` first).
 
 **Which updater runs.** `./okyouin update --from <bundle>` hands the whole command line to the
 *incoming* bundle's updater before it reads any option, so an option that release introduces works
-on the first update to it ("Using the updater of the incoming bundle …"). Updaters before 1.0.0-rc3
-(this rebuild) read the options themselves: if one answers `unknown option` for an option of the
+on the first update to it ("Using the updater of the incoming bundle …"). Older updaters without
+this hand-over read the options themselves: if one answers `unknown option` for an option of the
 new release, run the update without that option first (or, for `--reinstall-same`: `./okyouin down`,
 then the update with `--no-backup`) — from then on the hand-over applies.
 
@@ -1134,7 +1129,7 @@ use is named), writes `.env`, `join/join.token` and `tls/` beside it, starts the
 the gate **Online**. `tls/`, `join/` and `trust/` are mode 750, owner root, group **`okyouin`**
 (`okyouin-files` where `okyouin` is a login user's own group, as on the appliance): a dedicated host
 group the installer creates when missing; both containers get its gid as a supplementary group
-(`OKY_GATE_FILES_GID` in `.env`). A gate installed by 1.0.0-rc4 or older used gid 999 (Ubuntu:
+(`OKY_GATE_FILES_GID` in `.env`). A gate installed by an earlier build used gid 999 (Ubuntu:
 `systemd-journal`): re-running the install command (no token needed) moves the files to the group. Re-running it is safe: without a token it keeps the enrollment, with a **fresh**
 token it re-enrolls (a new key pair).
 
