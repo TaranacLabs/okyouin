@@ -1,6 +1,6 @@
 # OkYouIn — deployment
 
-![tests](https://img.shields.io/badge/tests-12055%20passing-brightgreen) &nbsp;·&nbsp; [Testing &amp; quality →](TESTING.md)
+![tests](https://img.shields.io/badge/tests-12060%20passing-brightgreen) &nbsp;·&nbsp; [Testing &amp; quality →](TESTING.md)
 
 OkYouIn is a self-hosted authentication and multi-factor (MFA) server: one sign-in policy
 for everything your users log in to.
