@@ -14,8 +14,8 @@
 #   Not on an HA cluster member or a witness (refused: use the cluster and update commands).
 #
 # Oky-Gate — on the GATE host, in the bundle root (appliance: /opt/okyouin; no core install, no .env):
-#   ./okyouin gate install <join code> the command the core shows (Settings -> Oky-Gate -> Add, or a
-#                                      gate -> Connect -> Issue new token): the code carries the core's
+#   ./okyouin gate install <join code> the command the core shows (Settings > Oky-Gate > Add, or a
+#                                      gate > Connect > Issue new token): the code carries the core's
 #                                      address, the gate's public name and the one-time token
 #                                      (single-use, 60 minutes). Without the code it asks for it
 #                                      (input hidden). Takes gate/oky-gate-install.sh's options
@@ -1060,7 +1060,7 @@ if [ "${CMD}" = gate ]; then
     GATE_SH="${HERE}/gate/oky-gate-install.sh"
     [ -f "${GATE_SH}" ] || die "gate/oky-gate-install.sh is missing beside this wrapper — re-extract the complete bundle. Nothing was changed."
     GATE_USAGE="Usage:  ./okyouin gate install <join code> [installer options]   (the core shows the command:
-          Settings -> Oky-Gate -> Add, or a gate -> Connect -> Issue new token)
+          Settings > Oky-Gate > Add, or a gate > Connect > Issue new token)
         ./okyouin gate status | tls … | diagnose … | --reset-trust
         Every option:  ./okyouin gate install --help"
     sub="${1:-}"
@@ -1102,7 +1102,7 @@ ${GATE_USAGE}"; code="$2"; shift 2 ;;
 ${GATE_USAGE}
    Without a terminal give the code as the argument."
     decode_join_code "${code}" || die "that is not a join code (okyg1.… as the core shows it). Copy the whole command again
-   from the core (Settings -> Oky-Gate -> Add, or a gate -> Connect -> Issue new token). Nothing was changed."
+   from the core (Settings > Oky-Gate > Add, or a gate > Connect > Issue new token). Nothing was changed."
     if ! gate_as_root; then
         exec sudo -- env OKYOUIN_CALLER_PWD="${OKYOUIN_CALLER_PWD}" OKYOUIN_GATE_SUDOED=1 \
             bash "${HERE}/okyouin" gate install ${rest[@]+"${rest[@]}"} <<<"${code}"

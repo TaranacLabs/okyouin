@@ -338,7 +338,7 @@ prepare_images() {  # <env file>
         fi
     elif [ "${SKIP_PULL:-0}" = "1" ]; then
         how=skip-pull
-        warn "SKIP_PULL=1 — not pulling; checking that every image is already on this host."
+        info "Using the images already on this host (nothing is downloaded)."
     fi
     mapfile -t missing < <(img_missing "${refs[@]}")
     if [ "${DRY_RUN}" = "1" ] && [ "${how}" = archive ] && [ ${#missing[@]} -gt 0 ]; then
@@ -567,7 +567,7 @@ if [ -f "${ENV_FILE}" ]; then
 fi
 
 # ── First run: gather input ──────────────────────────────────────────
-info "First-time install. Let's configure OkYouIn."
+info "First-time install."
 
 if [ -z "${INITIAL_ADMIN_USERNAME:-}" ] && [ -t 0 ] && [ "${DRY_RUN}" != "1" ]; then
     read -rp "Initial admin username [admin]: " INITIAL_ADMIN_USERNAME
@@ -588,7 +588,13 @@ fi
 EDGE_NET_PREFIX="$(cfg EDGE_NET_PREFIX 10.254.90)"
 printf '%s' "${EDGE_NET_PREFIX}" | grep -Eq '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' \
     || die "EDGE_NET_PREFIX '${EDGE_NET_PREFIX}' must be the first three octets of a free /28 (e.g. 10.254.90)."
-info "Installing OkYouIn ${c_bold}${OKYOUIN_VERSION}${c_reset} from ${OKYOUIN_IMAGE_PREFIX}-<service>"
+if [ -n "${IMAGES_ARG:-}" ]; then
+    info "Installing OkYouIn ${c_bold}${OKYOUIN_VERSION}${c_reset} from ${IMAGES_ARG}"
+elif [ "${SKIP_PULL:-0}" = "1" ]; then
+    info "Installing OkYouIn ${c_bold}${OKYOUIN_VERSION}${c_reset} from the images already on this host"
+else
+    info "Installing OkYouIn ${c_bold}${OKYOUIN_VERSION}${c_reset} from ${OKYOUIN_IMAGE_PREFIX}-<service>"
+fi
 
 # ── Master key: an existing one (new host for a restore), or a new one ──
 if [ -n "${OKYOUIN_MASTER_KEY_FILE:-}" ]; then
@@ -758,7 +764,7 @@ ok "OkYouIn is starting (the first start migrates the database: give it a minute
 cat <<EOF
 
 ${c_yellow}${c_bold}SAVE YOUR ADMIN CREDENTIALS NOW${c_reset}
-  URL:      https://${ADDR}${PORT_SUFFIX}
+  Console:  https://${ADDR}${PORT_SUFFIX}
   Username: ${INITIAL_ADMIN_USERNAME}
   Password: ${c_yellow}${c_bold}${INITIAL_ADMIN_PASSWORD}${c_reset}
 

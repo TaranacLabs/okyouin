@@ -180,7 +180,7 @@ of replay time reads **Degraded**, names the machine and gives the command that 
 (past the byte bar for under a minute) and a member on its way (starting, creating replica) are named but do
 not degrade. `cluster:node_down` uses the same words.
 
-The console shows the same and more under **Settings → System → Cluster**: the verdict ("can lose any
+The console shows the same and more under **Settings ▸ System ▸ Cluster**: the verdict ("can lose any
 one machine" or what it cannot survive), every node with role, lag, services and public address,
 the etcd ring and its CA, replication logins between nodes, and the join tokens. The journals
 (RADIUS log, Audit, Alerts, SSO log, Access log) carry a **Node** column and filter. On the witness
@@ -560,7 +560,7 @@ Patroni, the etcd ring and its own database, read only — and e-mails what it s
 no primary, the ring below a majority, a member down / missing / stuck (running but replicating
 nothing, or on a forked timeline) / still on its way.
 
-- **Who gets it:** the alert recipients (Settings → Alerts) **and every active administrator with an
+- **Who gets it:** the alert recipients (Settings ▸ Alerts) **and every active administrator with an
   e-mail address**, in one message (Bcc), past the alert filters. Only SMTP must be set up.
 - **When:** after a problem has been seen for 2 minutes (15 minutes for a member that is starting or
   cloning — an update or `add-node` does that), at once when a new problem joins, a reminder every

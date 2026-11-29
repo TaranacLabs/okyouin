@@ -291,7 +291,7 @@ step_network() {
     [ "$DRY_RUN" = 1 ] && NETPLAN_FILE="$(mktemp "${TMPDIR:-/tmp}/okyouin-netplan-preview.XXXXXX")"
 
     if [ "$HAVE_TUI" = 1 ]; then
-        choice=$(whiptail --title "$TITLE" --cancel-button "Skip" --menu \
+        choice=$(whiptail --title "$TITLE" --cancel-button "Skip" --notags --menu \
             "Network interface: ${iface}\n\nHow should it get its address?" 14 70 2 \
             "dhcp"   "Automatic (DHCP)" \
             "static" "Static IP address" 3>&1 1>&2 2>&3) || return 0
@@ -496,8 +496,9 @@ step_ntp() {
     command -v chronyc >/dev/null 2>&1 || [ "$DRY_RUN" = 1 ] || return 0
     local current keep servers s bad=""
     current="$(awk '$1 == "server" { printf "%s ", $2 }' "$NTP_SOURCES" 2>/dev/null)"
-    keep="${current:-the public Ubuntu pool}"
-    servers=$(ask_input "Time servers (NTP), separated by spaces — names or addresses.\n\nIn a closed network enter your own: the default public pool is unreachable there, and MFA codes and logs depend on an accurate clock.\n\nLeave empty to keep: ${keep}" "${current% }" 15) || return 0
+    if [ -n "${current}" ]; then keep="Leave empty to keep the current servers: ${current% }"
+    else keep="Leave empty to keep the default (Ubuntu's public time servers)."; fi
+    servers=$(ask_input "Time servers (NTP), separated by spaces — names or addresses.\n\nIn a closed network enter your own: the default public pool is unreachable there, and MFA codes and logs depend on an accurate clock.\n\n${keep}" "${current% }" 15) || return 0
     [ -z "$servers" ] && return 0
     for s in $servers; do valid_ntp_host "$s" || bad="${bad} ${s}"; done
     if [ -n "$bad" ]; then
@@ -530,8 +531,8 @@ step_password() {
     [ -f "$DONE_MARKER" ] || required="yes"
     [ "$DRY_RUN" = 1 ] && required=""
 
-    prompt="New password for the '${INSTALL_USER}' user (SSH login):"
-    [ -n "$required" ] && prompt="Set a password for the '${INSTALL_USER}' user (SSH login).\nThis appliance ships with a publicly known default — it must be changed:"
+    prompt="New password for the '${INSTALL_USER}' user (SSH login). At least 8 characters:"
+    [ -n "$required" ] && prompt="Set a password for the '${INSTALL_USER}' user (SSH login).\nThis appliance ships with a publicly known default — it must be changed. At least 8 characters:"
 
     while :; do
         p1=$(ask_password "$prompt" "$required") || return 0
@@ -655,7 +656,7 @@ OkYouIn is NOT installed on this appliance yet. Continue over SSH:
                            witness join in ${BUNDLE_DIR}/HA.md
                            (witness-join.sh)
   · Oky-Gate (DMZ):        do NOT install OkYouIn; run the command
-                           the core shows (Settings -> Oky-Gate):
+                           the core shows (Settings > Oky-Gate):
                            ./okyouin gate install <join code>
                            in ${BUNDLE_DIR}
                            (gate/oky-gate-install.sh)
@@ -714,7 +715,7 @@ show_completion() {
     msg="OkYouIn is installed and starting up (the first start migrates
 the database: give it a minute).
 
-  URL:       ${url}
+  Console:   ${url}
   Username:  ${user}
   Password:  ${pass:-<see ${env}>}
 
@@ -808,7 +809,7 @@ run_install() {
     ensure_bundle_writable
     gather_details
     info "Launching the OkYouIn installer (offline, using the preloaded images)."
-    printf '   admin: %s%s%s\n\n' "${c_bold}" "$A_ADMIN_USER" "${c_reset}"
+    printf '   Console administrator: %s%s%s\n\n' "${c_bold}" "$A_ADMIN_USER" "${c_reset}"
     # install.sh runs as the docker-group user (not root): it owns .env and secrets/ and
     # runs ./okyouin afterwards. Only its documented parameters: SKIP_PULL=1 (every image is
     # on this disk; a missing one is a refusal naming it, never a download) and the

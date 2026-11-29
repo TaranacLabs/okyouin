@@ -955,7 +955,7 @@ while [ $# -gt 0 ]; do
     --host-filter-logs) HOST_FILTER_LOGS=1; shift ;;
     --list)     LIST_ONLY=1; shift ;;
     -h|--help)  usage; exit 0 ;;
-    *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *) echo "✗ Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
 

@@ -43,7 +43,9 @@ GATE_DIR="${OKY_GATE_DIR:-$(cd "${LIB}/../gate" 2>/dev/null && pwd || echo "${LI
 BUNDLE_ROOT="$(cd "${GATE_DIR}/.." && pwd)"
 ENV_FILE="${GATE_DIR}/.env"
 CALLER_PWD="${OKYOUIN_CALLER_PWD:-${PWD}}"
-SELF="./oky-gate-install.sh diagnose"
+SELF="${OKY_GATE_CMD:-./oky-gate-install.sh} diagnose"
+# How a finding names the gate's commands: the wrapper (`./okyouin gate`, elevates itself) or the script with sudo.
+GATE_CMD="${OKY_GATE_CMD:-sudo ./oky-gate-install.sh}"
 
 for f in diagnose-common.sh host-checks.sh; do
   [ -f "${LIB}/${f}" ] || { echo "✗ ${f} is missing from the bundle's lib/ (${LIB}). Unpack the complete release bundle again." >&2; exit 1; }
@@ -236,7 +238,7 @@ sec_containers() {
   for svc in gate-agent gate-web; do
     ct="${GATE_CT[${svc}]:-}"
     if [ -z "${ct}" ]; then
-      diag_finding containers "The ${svc} container does not exist (compose project ${PROJECT}). The gate is not installed or was removed: sudo ./oky-gate-install.sh status says which."
+      diag_finding containers "The ${svc} container does not exist (compose project ${PROJECT}). The gate is not installed or was removed: ${GATE_CMD} status says which."
       continue
     fi
     {
@@ -308,7 +310,7 @@ sec_gate() {
   case "${state}" in
     RUNNING) ;;
     '') diag_finding gate "The agent reports no state yet (gate/status.txt): it has not finished starting, or its status file is unreadable." ;;
-    *)  diag_finding gate "The agent's state is ${state}$( [ -z "${msg}" ] || printf ': %s' "${msg}" | diag_scrub). sudo ./oky-gate-install.sh status prints what to do about it; network/reachability.txt shows whether the core answers from here." ;;
+    *)  diag_finding gate "The agent's state is ${state}$( [ -z "${msg}" ] || printf ': %s' "${msg}" | diag_scrub). ${GATE_CMD} status prints what to do about it; network/reachability.txt shows whether the core answers from here." ;;
   esac
   {
     echo "core_trust      : ${trust:--} (pin = the core's certificate pinned on first contact; ca = checked against trust/ca.pem; any = nothing checked)"
@@ -392,7 +394,7 @@ sec_tls() {
       # Only the PUBLIC halves are compared (the key's content never leaves openssl).
       a="$(openssl x509 -in "${tmp}" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform der 2>/dev/null | sha256sum | cut -d' ' -f1)"
       b="$(openssl pkey -in "${GATE_DIR}/tls/key.pem" -pubout -outform der 2>/dev/null | sha256sum | cut -d' ' -f1)"
-      if [ "${a}" = "${b}" ]; then echo "  key_match   : yes (tls/key.pem belongs to it)"; else echo "  key_match   : NO"; diag_finding tls "tls/key.pem does not belong to tls/cert.pem: nginx refuses to start with them. Install a matching pair: sudo ./oky-gate-install.sh tls --cert <pem> --key <pem>"; fi
+      if [ "${a}" = "${b}" ]; then echo "  key_match   : yes (tls/key.pem belongs to it)"; else echo "  key_match   : NO"; diag_finding tls "tls/key.pem does not belong to tls/cert.pem: nginx refuses to start with them. Install a matching pair: ${GATE_CMD} tls --cert <pem> --key <pem>"; fi
     fi
     echo
     echo "--- tls/ (names, modes, sizes) ---"
@@ -404,15 +406,15 @@ sec_tls() {
   } | diag_put certificate.txt
   if [ -s "${tmp}" ]; then
     days="$(cert_days_left "${tmp}")"
-    if [ -n "${days}" ] && [ "${days}" -lt 0 ]; then diag_finding tls "The browser certificate (tls/cert.pem) has EXPIRED: browsers and phones refuse the gate. sudo ./oky-gate-install.sh tls --cert <pem> --key <pem>"
-    elif [ -n "${days}" ] && [ "${days}" -lt 30 ]; then diag_finding tls "The browser certificate expires in ${days} days: renew it (sudo ./oky-gate-install.sh tls --cert <pem> --key <pem>)."; fi
+    if [ -n "${days}" ] && [ "${days}" -lt 0 ]; then diag_finding tls "The browser certificate (tls/cert.pem) has EXPIRED: browsers and phones refuse the gate. ${GATE_CMD} tls --cert <pem> --key <pem>"
+    elif [ -n "${days}" ] && [ "${days}" -lt 30 ]; then diag_finding tls "The browser certificate expires in ${days} days: renew it (${GATE_CMD} tls --cert <pem> --key <pem>)."; fi
     if [ -n "${host}" ] && ! openssl x509 -in "${tmp}" -noout -checkhost "${host}" 2>/dev/null | grep -q 'does match'; then
       diag_finding tls "The browser certificate does not name ${host} (OKY_GATE_PUBLIC_HOST): browsers warn, and Web Push on phones fails."
     fi
     if [ -n "${served}" ]; then
       printf '%s\n' "${served}" > "${DIAG_TMP}/served.pem"
       [ "$(cert_sha "${DIAG_TMP}/served.pem")" = "$(cert_sha "${tmp}")" ] \
-        || diag_finding tls "The gate serves another certificate than tls/cert.pem (tls/certificate.txt): nginx did not reload after a change. sudo ./oky-gate-install.sh tls --rollback, or the tls command again."
+        || diag_finding tls "The gate serves another certificate than tls/cert.pem (tls/certificate.txt): nginx did not reload after a change. ${GATE_CMD} tls --rollback, or the tls command again."
     elif [ -n "${web}" ] && ct_running "${web}"; then
       diag_finding tls "Nothing answers TLS on ${bind}:${port:-443} on this host although gate-web runs: the published port (docker port ${web}) or a local firewall."
     fi
@@ -501,7 +503,7 @@ sec_network() {
     local sha
     for sha in "${csha}" "${hsha}"; do
       [ -n "${sha}" ] || continue
-      [ "${sha}" = "${pin}" ] || diag_finding trust "The core presents a certificate (sha256 ${sha}) other than the pinned one (${pin}). If the core's certificate was replaced on purpose: sudo ./oky-gate-install.sh --reset-trust. If not, find out who answers at ${host}:${port} first."
+      [ "${sha}" = "${pin}" ] || diag_finding trust "The core presents a certificate (sha256 ${sha}) other than the pinned one (${pin}). If the core's certificate was replaced on purpose: ${GATE_CMD} --reset-trust. If not, find out who answers at ${host}:${port} first."
       break
     done
   fi

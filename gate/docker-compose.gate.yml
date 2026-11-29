@@ -1,13 +1,13 @@
 # =============================================================================
-# OkYouIn — Oky-Gate (the DMZ MFA portal). Run on the GATE host only, by oky-gate-install.sh,
-# which writes .env, join/join.token, tls/ and trust/ beside this file and starts it:
+# OkYouIn — Oky-Gate (the DMZ gateway: MFA self-service, applications, Windows agents). Run on the GATE
+# host only, by oky-gate-install.sh, which writes .env, join/join.token, tls/ and trust/ beside this file and starts it:
 #   docker compose -p okyouin-gate --project-directory . --env-file .env -f docker-compose.gate.yml up -d
 #
 # Two containers, no database, no product keys:
 #   gate-agent  the signing forwarder (okyouin-gate image): enrolls with a one-time join token, pins the
 #               core's certificate, heartbeats every 30 s and forwards the allow-listed API calls, signed
 #               as this gate. Its identity (Ed25519 key) and the pin live in the named volume `state`.
-#   gate-web    the okyouin-web image in gate mode (OKY_GATE=1): browser TLS on 8443, the MFA portal's
+#   gate-web    the okyouin-web image in gate mode (OKY_GATE=1): browser TLS on 8443, the gate's
 #               static pages, the API allowlist in nginx, everything else 404. The ONLY published port.
 # The agent's 8080 is reachable on this project's network only (gate-web reaches it as gate-agent:8080).
 #

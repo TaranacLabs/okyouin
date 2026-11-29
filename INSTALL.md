@@ -235,7 +235,7 @@ each one still needs its own sign-in (console token, application key, host crede
 serves them.
 
 **License** — `./okyouin installation-id` prints this installation's id, the value a license is issued for
-(the console's Settings → License page shows it too).
+(the console's Settings ▸ License page shows it too).
 `./okyouin license-clock-reset` sets the license clock back to the current system time (prints old → new,
 journalled) — only after the system clock was once set far ahead; check `date -u` first.
 
@@ -532,7 +532,7 @@ and the summary says so).
   radius container reads differ from what the api renders from the database now (the sections
   that differ are named, never a secret), or the daemon has not loaded the last render. A
   `[KEY]` line next to it may then be the old file's secret, not the device's: re-render first
-  (RADIUS → Settings → *Apply & reload*). `facts/radius.txt` says the same in every archive.
+  (RADIUS ▸ Settings ▸ *Apply & reload*). `facts/radius.txt` says the same in every archive.
 - **Behind NAT** the journal holds the address the daemon sees, not the device's: when there is
   no row for `--device`, the collector asks the database again for the addresses the decode
   saw the device's packets reach the daemon as, and says which one matched
@@ -721,7 +721,7 @@ entity IDs, Web Push origin, e-mail links) — is not asked: the seed takes its 
 (the install sets it to `https://<IP>`), a joining node its own `system.base_url` (read before its
 database is replaced), else `https://<its IP>`. Give both nodes the same URL only when your own
 load balancer serves it. To change one: `./okyouin cluster public-url --node <name> --url <url>`
-on any node, or Settings > System > Cluster. An older command's `--public-url` or
+on any node, or Settings ▸ System ▸ Cluster. An older command's `--public-url` or
 `--confirm TRUSTED-LINK` is ignored with a one-line notice.
 
 **Checks** (on both database nodes)
@@ -1082,7 +1082,7 @@ with **one** command. Which methods and features a gate offers is set per gate i
   appliance choose **Shell** in the first-boot menu (the images are already on its disk).
 - **NTP-synchronised** clock (every request is signed with a timestamp; the core accepts ±300 s).
 - Inbound **TCP 443** (or `--https-port`) from the users; outbound HTTPS from the gate to the core only.
-- A gate in the console: **Settings → Oky-Gate → Add** (name, public address). The dialog shows,
+- A gate in the console: **Settings ▸ Oky-Gate ▸ Add** (name, public address). The dialog shows,
   once, the install command with a **join code** in it (single-use, valid 60 minutes; **Connect →
   Issue new token** gives a fresh command).
 
@@ -1160,6 +1160,11 @@ emptied pin field does the same by hand. Delete the host's old entry on the Host
 refused with 409 `HOST_ALREADY_REGISTERED`.
 
 Updating a gate in place (`--update`) is not available in this release: the installer refuses it
-and says so. To move a gate to a new release, unpack that release's bundle on the gate host and
-run the install command from its `gate/` directory with a fresh join token.
+and says so. To move a gate to a new release (the console's **Update required** badge, the alert
+"Oky-Gate <name> needs an update"), unpack that release's bundle over the installed one on the gate
+host (`cd /opt && tar xf okyouin-bundle-<ver>.tar.gz`; the gate's `.env`, `tls/`, `join/` and `trust/`
+in `gate/` are not in the bundle and are kept), issue a new token (**Connect ▸ Issue new token**) and
+run the command it shows: `cd /opt/okyouin && ./okyouin gate install okyg1.…` (add
+`--images ../okyouin-gate-images-<ver>.tar.zst` on a host that cannot pull). The installer re-enrolls
+the gate, keeps its certificate and refuses a bundle whose gate does not speak the core's contract.
 

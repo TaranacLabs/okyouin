@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # =============================================================================
-# oky-gate-install.sh — make THIS host an Oky-Gate: the MFA portal in the DMZ that relays the
-# self-service pages (sign-in, MFA setup, Web Push pairing) to the OkYouIn core, signed as this gate.
+# oky-gate-install.sh — make THIS host an Oky-Gate: the gateway in the DMZ that relays the self-service
+# pages (sign-in, MFA setup, Web Push pairing), application sign-ins (OIDC, SAML, forward auth, Verify API)
+# and Windows agents to the OkYouIn core, signed as this gate.
 # Port of taranac deploy/dist/collector-join.sh (install, token hygiene, pre-flight, --reset-trust,
 # --status) with OkYouIn's install.sh conventions (--dry-run, --no-start, --images, refusals that
 # say what, why and how).
 #
-# The core hands you the command: Settings -> Oky-Gate -> Add (or a gate -> Connect -> Issue new
+# The core hands you the command: Settings > Oky-Gate > Add (or a gate > Connect > Issue new
 # token) shows ONE command with a join code in it (okyg1.…: the core's address, the gate's public
 # name and the one-time token; single-use, 60 minutes). In the bundle root (appliance: /opt/okyouin):
 #
@@ -49,7 +50,10 @@
 #   oky-gate-install.sh --reset-trust                   re-pin the core's key (its certificate got a new key)
 #   oky-gate-install.sh diagnose [--since 24h] [--capture SEC] [--out DIR] [--max-size MB]
 #                                                       ONE support archive of this gate (read-only; --help)
-#   oky-gate-install.sh --update                        not available in this release (refused, says why)
+#   oky-gate-install.sh --update                        not available in this release (refused, says why).
+#                                                       To move a gate to a new release: unpack that release's
+#                                                       bundle over this one (gate/.env, tls/, join/, trust/ are
+#                                                       kept), issue a fresh join token and run the install again
 #
 #   --core-trust   pin (default: the core's certificate is pinned on first contact), ca (checked against
 #                  --core-ca, hostname included), any (nothing checked — a lab setting)
@@ -92,7 +96,7 @@ if [ -n "${OKY_GATE_CMD:-}" ]; then
     RERUN="${SELF} install <join code>"; RERUN_FULL="${RERUN}"; START="${SELF} install"
 fi
 STATE_DIR=/var/lib/oky-gate
-CORE_UI="Settings -> Oky-Gate -> <this gate> -> Connect -> Issue new token"
+CORE_UI="Settings > Oky-Gate > <this gate> > Connect > Issue new token"
 
 c_amber=$'\033[38;5;214m'; c_bold=$'\033[1m'; c_yellow=$'\033[33m'; c_red=$'\033[31m'; c_reset=$'\033[0m'
 if [ ! -t 1 ]; then c_amber=""; c_bold=""; c_yellow=""; c_red=""; c_reset=""; fi
@@ -174,10 +178,11 @@ while [ $# -gt 0 ]; do
         --yes|-y)        ASSUME_YES=1; shift ;;
         --update|--check|--from|--version)
             die "$1: updating a gate in place is not available in this release. Nothing was changed.
-  Why: the gate update with rollback (--update [--check] [--from] [--version]) is a later stage.
-  How: unpack the bundle of the core's release on this host and reinstall from its gate/ directory with a
-  fresh join token from the core (${CORE_UI}):
-      sudo ./oky-gate-install.sh --core <the core's address> --token-file -" ;;
+  Why: the in-place gate update (--update, --check, --from, --version) is not part of this release.
+  How: unpack the bundle of the core's release over this one (the gate's .env, tls/, join/ and trust/ in gate/
+  are kept), issue a fresh join token on the core (${CORE_UI}) and run the command it shows:
+      cd <the bundle> && ./okyouin gate install <join code>     (appliance: cd /opt/okyouin)
+  or, in gate/:  sudo ./oky-gate-install.sh --join-code <join code>" ;;
         status|tls|diagnose) die "'$1' must come first: ${SELF} $1 …" ;;
         -h|--help)       usage; exit 0 ;;
         *) echo "${TAG}: unknown argument: $1 (${SELF} --help)" >&2; exit 2 ;;
@@ -187,7 +192,7 @@ if [ -n "${JOIN_CODE}" ]; then
     [ "${MODE}" = install ] || die "${MODE} takes no join code (${SELF} ${MODE} …)"
     [ -z "${TOKEN_FILE}" ] || die "--join-code carries the token: give it or --token-file, not both. Nothing was changed."
     decode_join_code "${JOIN_CODE}" || die "that is not a join code (okyg1.… as the core shows it). Copy the whole command
-  again from the core (Settings -> Oky-Gate -> Add, or ${CORE_UI}). Nothing was changed."
+  again from the core (Settings > Oky-Gate > Add, or ${CORE_UI}). Nothing was changed."
     CORE="${CORE:-${JC_CORE}}"; PUBLIC_HOST="${PUBLIC_HOST:-${JC_HOST}}"
 fi
 unset JOIN_CODE
@@ -250,7 +255,7 @@ need_installed() {
   Why: the gate's files are root's (and the containers' group). How:  ${SSELF} ${MODE}"
     fi
     [ "${INSTALLED}" = 1 ] || die "no gate is installed here (${ENV_FILE} not found). Install it first:
-      ${RERUN_FULL}    (the core shows the command: Settings -> Oky-Gate)"
+      ${RERUN_FULL}    (the core shows the command: Settings > Oky-Gate)"
 }
 
 # The agent's status.json, rendered by the agent's own Python (no python3 needed on this host).
@@ -584,7 +589,7 @@ $(sed 's/^/  /' "${WORK}/tls.reason")"
     step "asking the agent to heartbeat now, so the core sees it (waiting up to ${OKY_GATE_TLS_WAIT_S:-75} s) …"
     seen=0; wait_core_sees "${want}" "${since}" || seen=$?
     if [ "${seen}" = 0 ]; then
-        ok "the core has it: Settings -> Oky-Gate -> $(sval "$(agent_status)" gate_name) -> Certificate shows SHA-256 ${want}"
+        ok "the core has it: Settings > Oky-Gate > $(sval "$(agent_status)" gate_name) > Certificate shows SHA-256 ${want}"
         exit 0
     fi
     if [ "${seen}" = 2 ]; then
@@ -640,7 +645,7 @@ GATE_IMAGE_OVR="$(envv OKYOUIN_GATE_IMAGE)"; GATE_IMAGE_OVR="${GATE_IMAGE_OVR:-$
 WEB_IMAGE_OVR="$(envv OKYOUIN_WEB_IMAGE)"; WEB_IMAGE_OVR="${WEB_IMAGE_OVR:-${OKYOUIN_WEB_IMAGE:-}}"
 
 [ -n "${CORE}" ] || die "missing --core <url>: the core's address as this host reaches it, e.g. https://core.example.lan.
-  The core prints the whole command: Settings -> Oky-Gate -> Add (or ${CORE_UI})."
+  The core prints the whole command: Settings > Oky-Gate > Add (or ${CORE_UI})."
 case "${CORE}" in
     https://*) ;;
     *) die "--core must be an https:// address; got '${CORE}'. The gate signs every request, but its channel to the core is TLS." ;;
@@ -691,7 +696,7 @@ unset OKY_GATE_JOIN_TOKEN
 TOKEN="$(printf '%s' "${TOKEN}" | tr -d '[:space:]')"
 if [ -z "${TOKEN}" ]; then
     [ "${INSTALLED}" = 1 ] || refuse "no join token. Nothing was changed. The core shows it once beside the install command
-  (Settings -> Oky-Gate -> Add, or ${CORE_UI}; single-use, 60 minutes). Paste it at the prompt
+  (Settings > Oky-Gate > Add, or ${CORE_UI}; single-use, 60 minutes). Paste it at the prompt
   (--token-file -), or give --token-file <path>, or set OKY_GATE_JOIN_TOKEN."
     [ "${INSTALLED}" = 0 ] || [ "${CORE}" = "${OLD_CORE}" ] || die "--core changes the core (${OLD_CORE} -> ${CORE}): moving a gate needs a FRESH join token from the
   new core (${CORE_UI}), and --reset-trust when it presents another certificate. Nothing was changed."
@@ -949,7 +954,7 @@ if [ "${state}" = RUNNING ] && [ "${web_code}" = 200 ]; then
     url="https://${PUBLIC_HOST}$([ "${HTTPS_PORT}" = 443 ] || printf ':%s' "${HTTPS_PORT}")"
     cat <<EOF
 
-${c_amber}✓ The gate '$(sval "${st}" gate_name)' is RUNNING${c_reset} — the core shows it Online (Settings -> Oky-Gate).
+${c_amber}✓ The gate '$(sval "${st}" gate_name)' is RUNNING${c_reset} — the core shows it Online (Settings > Oky-Gate).
   Portal:      ${url}   (publish TCP ${HTTPS_PORT} to the internet; outbound only to ${CORE})
   Versions:    gate $(sval "${st}" release), contract $(sval "${st}" contract), core $(sval "${st}" core_version)
   Core key pin: $(p="$(key_pin "${st}")"; echo "${p:-(trust ${CORE_TRUST})}")

@@ -5,15 +5,15 @@ anything without one says **not verified**.
 
 ## Automated suites
 
-A release is built only after every suite is green. **Counts of the 1.0.2 build
+A release is built only after every suite is green. **Counts of the 1.0.3 build
 (2026-11-29)**, all from runs on the code the release was built from:
 
 | Suite | What it proves | Passing |
 |------|----------------|--------:|
-| Backend (unit + service + integration) | pure logic, the database layer (SAVEPOINT-isolated), every HTTP contract and permission, the Oky-Gate agent | 7375 |
-| Web console | components, pages, forms and their API calls (vitest) | 2327 |
+| Backend (unit + service + integration) | pure logic, the database layer (SAVEPOINT-isolated), every HTTP contract and permission, the Oky-Gate agent | 7428 |
+| Web console | components, pages, forms and their API calls (vitest) | 2366 |
 | Installer, updater, cluster and appliance tools | `install.sh`, `okyouin update`, `okyouin` wrapper, the HA cluster wizard, convert / join / remove, diagnose, the release builder, the Oky-Gate installer and the appliance wizard, against stubbed Docker | 2358 |
-| **Total** | | **12060 passing, 0 failing** |
+| **Total** | | **12152 passing, 0 failing** |
 
 _52 backend cases skipped on that run, each for something the build host did not have
 (the `xmlsec1` tool for SAML signature cross-checks, a lab directory, `pg_dump`) or that
@@ -28,7 +28,7 @@ below, not by that file._
 
 On VMware ESXi 6.7 (VM hardware version 13), one VM at a time, only the documented wizard
 answers typed, in five test rounds on development builds of the 1.0.0 line before its
-release. 1.0.2 ships no appliance images; they will come with a later release.
+release. 1.0.3 ships no appliance images; they will come with a later release.
 
 | Image | Round | Firmware | Result |
 |---|---|---|---|

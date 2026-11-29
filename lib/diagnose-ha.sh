@@ -98,7 +98,7 @@
 # names (okyouin-db, okyouin-etcd, okyouin-witness-etcd, okyouin_default, /okyouin/… in
 # etcd, ./okyouin). Left out, because OkYouIn has none of it: the daemons' node_id.conf
 # markers and write_hosts.conf files (TACACS/RADIUS/NAC/MFA daemons; OkYouIn routes in the
-# api), the EAP-TLS CRL fingerprint (NAC), container-names.sh and its [RENAMED] finding,
+# api), the EAP-TLS CRL fingerprint (NAC), container-names.sh and its renamed-container finding,
 # the appliance's modules/witness directory, the API-DB-TIMEOUT signature (OkYouIn's api
 # writes no such line), any verify/rehearse step. Adapted: the cluster-wide values are
 # OkYouIn's (the master key read from secrets/master_key, fingerprinted); etcd schemes
@@ -161,7 +161,9 @@ Options:
 
 It is safe to run at any time and on any node, including one whose database will
 not start, one that is not part of a cluster at all, and the witness. It reads
-state and changes nothing.
+state and changes nothing in OkYouIn; to read etcd and the database volume it
+starts short-lived helper containers from images already on this host (nothing
+is pulled) and removes them.
 
 No secret is written to the archive — only 12-hex fingerprints.
 USAGE
@@ -172,7 +174,7 @@ while [ $# -gt 0 ]; do
     # No -e here: a `shift 2` on the last word fails without shifting and the loop never ends
     # (taranac 9f882bb5a). A value flag checks it has its value.
     --out|--log-lines)
-      [ $# -ge 2 ] && [ -n "$2" ] || { echo "✗ $1 needs a value, and it was the last word of the command (diagnose --ha)." >&2; exit 2; } ;;&
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "✗ $1 needs a value, and it was the last word of the command (diagnose --ha)." >&2; exit 1; } ;;&
     --out)       OUT_DIR="$2"; shift 2 ;;
     --log-lines) LOG_LINES="$2"; shift 2 ;;
     --ha)        shift ;;              # tolerated: diagnose.sh already consumed it
@@ -259,13 +261,13 @@ REDACT_KEYS='(password|secret|master_key|token|api_key|jwt|refresh)[a-z_]*'
 redact() {
   sed -E \
     -e 's/(initial[-_]cluster[-_]t)(oken)/\1\x01\2/gI' \
-    -e 's/(authorization"?[[:space:]]*[=:][[:space:]]*"?(bearer|basic)[[:space:]]+)[^"[:space:],}]+/\1<redacted>/gI' \
-    -e 's/(--[a-z-]*(password|secret|token)[[:space:]]+)[^-[:space:]][^[:space:]]*/\1<redacted>/gI' \
-    -e 's/(password[[:space:]]+E?'\'')([^'\''\\]|\\.|'\'''\'')*'\''/\1<redacted>'\''/gI' \
-    -e "s/(${REDACT_KEYS}\"?[[:space:]]*[=:][[:space:]]*\")[^\"]*/\\1<redacted>/gI" \
-    -e "s/(${REDACT_KEYS}\"?[[:space:]]*[=:][[:space:]]*')[^']*/\\1<redacted>/gI" \
-    -e "s/(${REDACT_KEYS}\"?[[:space:]]*[=:][[:space:]]*)[^\"'[:space:]<][^[:space:],}]*/\\1<redacted>/gI" \
-    -e 's#([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@[:space:]]+:)[^@[:space:]]+@#\1<redacted>@#g' \
+    -e 's/(authorization"?[[:space:]]*[=:][[:space:]]*"?(bearer|basic)[[:space:]]+)[^"[:space:],}]+/\1<MASKED>/gI' \
+    -e 's/(--[a-z-]*(password|secret|token)[[:space:]]+)[^-[:space:]][^[:space:]]*/\1<MASKED>/gI' \
+    -e 's/(password[[:space:]]+E?'\'')([^'\''\\]|\\.|'\'''\'')*'\''/\1<MASKED>'\''/gI' \
+    -e "s/(${REDACT_KEYS}\"?[[:space:]]*[=:][[:space:]]*\")[^\"]*/\\1<MASKED>/gI" \
+    -e "s/(${REDACT_KEYS}\"?[[:space:]]*[=:][[:space:]]*')[^']*/\\1<MASKED>/gI" \
+    -e "s/(${REDACT_KEYS}\"?[[:space:]]*[=:][[:space:]]*)[^\"'[:space:]<][^[:space:],}]*/\\1<MASKED>/gI" \
+    -e 's#([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@[:space:]]+:)[^@[:space:]]+@#\1<MASKED>@#g' \
     -e 's/\x01//g'
 }
 
@@ -345,7 +347,7 @@ if ! docker inspect "${ETCD_CT}" >/dev/null 2>&1 && docker inspect okyouin-witne
 fi
 
 # Every container is read under its compose name. (taranac resolves a leftover recreate
-# name through container-names.sh and reports it [RENAMED]; OkYouIn has no such helper,
+# name through container-names.sh and reports the renamed container; OkYouIn has no such helper,
 # so a name resolves to itself — what taranac does without the helper.)
 resolve_container() { printf '%s' "$1"; }
 DB_CT="$(resolve_container okyouin-db)"
@@ -2785,7 +2787,7 @@ SUMMARY="${WORK}/summary.txt"
   fi
   echo
   echo "okyouin-db  : running=${DB_RUNNING}  image=${DB_IMAGE:-none}"
-  [ "${DB_CT}" != "okyouin-db" ] && echo "              ⚠ running under the name '${DB_CT}' — see Findings [RENAMED]"
+  [ "${DB_CT}" != "okyouin-db" ] && echo "              ⚠ running under the name '${DB_CT}', not okyouin-db"
   echo "              compose=${DB_COMPOSE_FILES:-unknown}"
   echo "${ETCD_CT}: running=${ETCD_RUNNING}"
   if [ -n "${PATRONI_SOURCE}" ]; then
